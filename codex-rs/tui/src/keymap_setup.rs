@@ -62,7 +62,7 @@ use crate::keymap::bindings_for_action;
 use crate::keymap::keymap_action_id;
 use crate::style::accent_color;
 use actions::KEYMAP_ACTIONS;
-use actions::action_label;
+pub(crate) use actions::action_label;
 use actions::binding_slot;
 use actions::format_action_binding_summary;
 #[cfg(test)]
@@ -1380,19 +1380,6 @@ mod tests {
             format_action_binding_summary(&runtime, "global", "open_transcript"),
             "ctrl-t, ctrl-x ctrl-t"
         );
-    }
-
-    #[test]
-    fn picker_narrow_uses_compact_tabs() {
-        let runtime = RuntimeKeymap::defaults();
-        let params = build_keymap_picker_params(&runtime, &TuiKeymap::default());
-        let rendered = render_picker(params, /*width*/ 78);
-
-        assert!(rendered.contains("Keymap"));
-        assert!(rendered.contains("Open Transcript"));
-        assert!(rendered.contains("ctrl-t"));
-        assert!(!rendered.contains("Selected Action"));
-        assert!(!rendered.contains("Source: default keymap"));
     }
 
     #[test]

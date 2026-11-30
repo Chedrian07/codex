@@ -43,15 +43,19 @@ fn elastic_root_preparation_preserves_captured_messages() {
         retained_assistants: Vec::new(),
         delivered_messages: Vec::new(),
         retained_user_sources: vec![retained.clone()],
-        handoff_boundaries: Vec::new(),
         latest_user_turn_id: None,
         missing_root_instructions: true,
         missing_assistant_context: false,
         missing_verified_answers: false,
     };
     input.user_messages[0].message = GuardianRootMessage::User(retained.text.clone());
-    let fixed = root::prepare_root_context(&input, vec![legacy.clone()], ContextBudgeting::Fixed);
-    let elastic = root::prepare_root_context(&input, vec![legacy], ContextBudgeting::Elastic);
+    let captured = root::RootConversationInput::new(
+        root::prepare_root_candidates(&input, [legacy.clone()], ContextBudgeting::Fixed),
+        Vec::new(),
+        move || root::prepare_root_candidates(&input, [legacy.clone()], ContextBudgeting::Elastic),
+    );
+    let fixed = captured.prepare(ContextBudgeting::Fixed);
+    let elastic = captured.prepare(ContextBudgeting::Elastic);
     let mut expected = vec![GuardianRootMessage::User(text); ROOT_RECORDS];
     expected[0] = GuardianRootMessage::User(retained.text);
     expected.insert(
@@ -137,8 +141,8 @@ fn elastic_repl_rendering_keeps_stored_text_images_and_omissions() {
         NodeReplReviewEvidenceMode::TextOnly,
         NodeReplReviewEvidenceMode::Multimodal,
     ] {
-        let context = prepare_sync_context(
-            CollectedContext {
+        let context = prepare_context(
+            std::borrow::Cow::Owned(CollectedContext {
                 sections: vec![ContextSection::NodeReplEvidence(
                     crate::RenderedNodeReplEvidence {
                         content: repl::NodeReplEvidenceContent::Collected {
@@ -148,13 +152,14 @@ fn elastic_repl_rendering_keeps_stored_text_images_and_omissions() {
                         },
                     },
                 )],
-            },
+            }),
             &ContextProfile::synchronous(),
             /*entry_number_offset*/ 0,
             ContextPresentation::SyncFull {
                 session_id: "review",
             },
             ContextBudgeting::Elastic,
+            &[],
         )
         .unwrap();
         let expected = context.clone().into_user_inputs().unwrap();
@@ -244,16 +249,17 @@ fn build_guardian_prompt_truncates_oversized_approval_reason() -> Result<(), Sec
         reason: Some(approval_reason),
         tool_descriptions: None,
     };
-    let context = prepare_sync_context(
-        CollectedContext {
+    let context = prepare_context(
+        std::borrow::Cow::Owned(CollectedContext {
             sections: vec![ContextSection::PlannedAction(action)],
-        },
+        }),
         &ContextProfile::synchronous(),
         /*entry_number_offset*/ 0,
         ContextPresentation::SyncFull {
             session_id: "11111111-1111-4111-8111-111111111111",
         },
         ContextBudgeting::Fixed,
+        &[],
     )?;
 
     let items = context.into_user_inputs()?;

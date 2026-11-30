@@ -6,6 +6,13 @@ use codex_app_server_protocol::PluginAvailability;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 
+#[track_caller]
+pub(crate) fn assert_pending_steers_unadmitted(input: &ThreadInputState) {
+    for steer in &input.pending_steers {
+        assert_eq!(steer.admitted_turn_id, None);
+    }
+}
+
 pub(super) async fn test_config() -> (tempfile::TempDir, Config) {
     // Start from the built-in defaults so tests do not inherit host/system config.
     let codex_home = tempfile::Builder::new()
@@ -45,7 +52,7 @@ pub(crate) fn normalize_working_snapshot(text: String) -> String {
     let text = normalize_snapshot_paths(text)
         .replace("◦ Working", "• Working")
         .replace("◦ Wor…", "• Wor…");
-    regex_lite::Regex::new(r"(?m)^• Working \(\d+s")
+    regex_lite::Regex::new(r"• Working \(\d+s")
         .expect("valid working timer pattern")
         .replace_all(&text, "• Working (0s")
         .into_owned()
@@ -101,6 +108,9 @@ pub(crate) fn normalize_agent_center_snapshot(text: impl AsRef<str>) -> String {
                         normalized = normalized
                             .replace(&windows_path, unix_path)
                             .replace(&windows_path.replace('\\', "/"), unix_path);
+                    }
+                    if normalized.trim() == r"C:\" || normalized.trim() == "C:/" {
+                        normalized = normalized.replace(normalized.trim(), "/");
                     }
                     // Only ASCII path bytes change, so this is also the removed cell width.
                     let padding = pane.len().saturating_sub(normalized.len());
@@ -193,10 +203,13 @@ pub(super) fn test_session_telemetry(config: &Config, model: &str) -> SessionTel
     )
 }
 
-pub(super) fn test_model_catalog(_config: &Config) -> Arc<ModelCatalog> {
+pub(super) fn test_model_catalog(config: &Config) -> Arc<ModelCatalog> {
     Arc::new(
-        ModelCatalog::new(crate::test_support::TEST_MODEL_PRESETS.clone())
-            .with_collaboration_modes(
+        ModelCatalog::new(
+            crate::test_support::TEST_MODEL_PRESETS.clone(),
+            Some(config.model_provider_id.clone()),
+        )
+        .with_collaboration_modes(
             codex_models_manager::collaboration_mode_presets::builtin_collaboration_mode_presets(),
         ),
     )
@@ -243,7 +256,7 @@ pub(super) async fn make_chatwidget_manual_with_auth(
     let model_catalog = test_model_catalog(&cfg);
     let common = ChatWidgetInit {
         requires_openai_auth: cfg.model_provider.requires_openai_auth,
-        local_settings: crate::local_settings::LocalSettings::from(&cfg),
+        local_settings: crate::test_support::client_settings(&cfg),
         config: cfg,
         frame_requester,
         app_event_tx,
@@ -317,6 +330,13 @@ pub(crate) fn set_chatgpt_auth(chat: &mut ChatWidget) {
     chat.model_catalog = test_model_catalog(&chat.config);
 }
 
+pub(crate) fn set_test_model_catalog(chat: &mut ChatWidget, models: Vec<ModelPreset>) {
+    chat.model_catalog = Arc::new(ModelCatalog::new(
+        models,
+        Some(chat.config.model_provider_id.clone()),
+    ));
+}
+
 fn test_model_info(slug: &str, priority: i32, supports_fast_mode: bool) -> ModelInfo {
     let mut service_tiers = Vec::new();
     if supports_fast_mode {
@@ -379,7 +399,7 @@ pub(crate) fn set_fast_mode_test_catalog_for_models(
     .map(Into::into)
     .collect();
 
-    Arc::make_mut(&mut chat.model_catalog).models = models;
+    Arc::make_mut(&mut chat.model_catalog).set_models(models);
 }
 
 pub(crate) async fn make_chatwidget_manual_with_sender() -> (
@@ -504,7 +524,7 @@ fn token_usage_breakdown(usage: TokenUsage) -> codex_app_server_protocol::TokenU
         total_tokens: usage.total_tokens,
         input_tokens: usage.input_tokens,
         cached_input_tokens: usage.cached_input_tokens,
-        cache_write_input_tokens: 0,
+        cache_write_input_tokens: usage.cache_write_input_tokens,
         output_tokens: usage.output_tokens,
         reasoning_output_tokens: usage.reasoning_output_tokens,
     }
@@ -623,7 +643,7 @@ pub(super) fn handle_model_verification(
     );
 }
 
-pub(super) fn handle_agent_message_delta(chat: &mut ChatWidget, delta: impl Into<String>) {
+pub(crate) fn handle_agent_message_delta(chat: &mut ChatWidget, delta: impl Into<String>) {
     chat.handle_server_notification(
         ServerNotification::AgentMessageDelta(
             codex_app_server_protocol::AgentMessageDeltaNotification {
@@ -876,6 +896,7 @@ pub(super) fn handle_image_generation_end(
                 input_images: Vec::new(),
                 imagegen_request_id: None,
                 generation_id: None,
+                image_metadata: Default::default(),
             }),
             /*started_at_ms*/ None,
             /*completed_at_ms*/ 0,
@@ -1072,7 +1093,7 @@ pub(super) fn terminal_interaction(
     );
 }
 
-pub(super) fn complete_assistant_message(
+pub(crate) fn complete_assistant_message(
     chat: &mut ChatWidget,
     item_id: &str,
     text: &str,

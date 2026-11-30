@@ -649,6 +649,7 @@ async fn load_config(
         &root_config_overrides,
         LoaderOverrides::default(),
         overrides,
+        /*resolution*/ None,
     )
     .await?
     .build()
@@ -1909,6 +1910,7 @@ fn terminal_name(info: &TerminalInfo) -> &'static str {
         TerminalName::AppleTerminal => "Apple Terminal",
         TerminalName::Ghostty => "Ghostty",
         TerminalName::Rex => "Rex",
+        TerminalName::Orca => "Orca",
         TerminalName::Iterm2 => "iTerm2",
         TerminalName::WarpTerminal => "Warp",
         TerminalName::VsCode => "VS Code",
@@ -2512,7 +2514,9 @@ fn websocket_error_detail(err: &ApiError) -> String {
         }
         // These variants format fixed text; retry metadata is typed and never printed.
         ApiError::ContentFilter
+        | ApiError::WebsocketMessageTooLarge
         | ApiError::ContextWindowExceeded
+        | ApiError::SpendLimitExceeded(_)
         | ApiError::QuotaExceeded
         | ApiError::UsageNotIncluded
         | ApiError::SessionBudgetExceeded
@@ -2534,6 +2538,9 @@ fn websocket_error_detail(err: &ApiError) -> String {
             "handshake error: model not found: [redacted]".to_string()
         }
         ApiError::InvalidPrompt { .. } => "handshake error: invalid prompt: [redacted]".to_string(),
+        ApiError::InferenceHookDenied { .. } => {
+            "handshake error: inference hook denied: [redacted]".to_string()
+        }
         ApiError::ContentPolicyViolation { .. } => {
             "handshake error: content policy violation".to_string()
         }

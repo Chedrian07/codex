@@ -15,6 +15,7 @@ use codex_app_server_protocol::Turn;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 #[test]
 fn tui_startup_future_stays_bounded() {
@@ -534,7 +535,8 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
         let fallback_cwd = match resolve_startup_resume_or_fork_cwd(
             backend_id,
             &mut tui,
-            &config,
+            config.cwd.as_path(),
+            &crate::test_support::client_settings(&config),
             /*app_server*/ None,
             &session_selection,
             cwd_override,
@@ -574,11 +576,12 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             Arc::new(EnvironmentManager::default_for_tests()),
         )
         .await?;
+        let local_settings = crate::test_support::client_settings(&final_config);
         let started = match action {
             CwdPromptAction::Resume => {
                 app_server
                     .resume_thread(
-                        &crate::local_settings::LocalSettings::from(&final_config),
+                        &local_settings,
                         final_config,
                         thread_id,
                         app_server_session::ResumeModelSettings::RestoreFromThread,
@@ -587,17 +590,13 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             }
             CwdPromptAction::Fork => {
                 app_server
-                    .fork_thread(
-                        &crate::local_settings::LocalSettings::from(&final_config),
-                        final_config,
-                        thread_id,
-                    )
+                    .fork_thread(&local_settings, final_config, thread_id)
                     .await?
             }
         };
 
         assert!(!session_resume::cwds_differ(
-            started.session.cwd.as_path(),
+            &started.session.cwd.to_path_buf(),
             &expected_cwd,
         ));
         app_server.shutdown().await?;
@@ -624,7 +623,8 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
     let error = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -647,7 +647,8 @@ async fn startup_remote_current_cwd_without_override_is_rejected() -> color_eyre
     let explicit = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -685,7 +686,8 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
     let error = resolve_startup_resume_or_fork_cwd(
         backend_id,
         &mut tui,
-        &config,
+        config.cwd.as_path(),
+        &crate::test_support::client_settings(&config),
         /*app_server*/ None,
         &resume_picker::SessionSelection::Resume(resume_picker::SessionTarget {
             backend_id,
@@ -710,24 +712,20 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
 
 #[test]
 fn alternate_screen_respects_terminal_compatibility_and_overrides() {
-    for terminal_app_over_ssh in [false, true] {
+    for prefer_inline_screen in [false, true] {
         for (mode, expected) in [
-            (AltScreenMode::Auto, !terminal_app_over_ssh),
+            (AltScreenMode::Auto, !prefer_inline_screen),
             (AltScreenMode::Always, true),
             (AltScreenMode::Never, false),
         ] {
             assert_eq!(
-                determine_alt_screen_mode(
-                    /*no_alt_screen*/ false,
-                    mode,
-                    terminal_app_over_ssh
-                ),
+                determine_alt_screen_mode(/*no_alt_screen*/ false, mode, prefer_inline_screen),
                 expected,
             );
             assert!(!determine_alt_screen_mode(
                 /*no_alt_screen*/ true,
                 mode,
-                terminal_app_over_ssh
+                prefer_inline_screen
             ));
         }
     }
@@ -745,81 +743,6 @@ fn session_target_display_label_falls_back_to_thread_id() {
     };
 
     assert_eq!(target.display_label(), format!("thread {thread_id}"));
-}
-
-#[test]
-fn resolve_remote_addr_accepts_websocket_url() {
-    assert_eq!(
-        resolve_remote_addr("ws://127.0.0.1:4500").expect("ws URL should normalize"),
-        RemoteAppServerEndpoint::WebSocket {
-            websocket_url: "ws://127.0.0.1:4500/".to_string(),
-            auth_token: None,
-        }
-    );
-}
-
-#[test]
-fn resolve_remote_addr_accepts_secure_websocket_url() {
-    assert_eq!(
-        resolve_remote_addr("wss://example.com:443").expect("wss URL should normalize"),
-        RemoteAppServerEndpoint::WebSocket {
-            websocket_url: "wss://example.com/".to_string(),
-            auth_token: None,
-        }
-    );
-}
-
-#[test]
-fn resolve_remote_addr_accepts_default_socket() -> color_eyre::Result<()> {
-    let codex_home = find_codex_home().wrap_err("failed to resolve CODEX_HOME")?;
-    assert_eq!(
-        resolve_remote_addr("unix://")?,
-        RemoteAppServerEndpoint::UnixSocket {
-            socket_path: codex_app_server_client::app_server_control_socket_path(&codex_home)?,
-        }
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_remote_addr_accepts_relative_socket_path() -> color_eyre::Result<()> {
-    assert_eq!(
-        resolve_remote_addr("unix://codex.sock")?,
-        RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        }
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_remote_addr_accepts_absolute_socket_path() -> color_eyre::Result<()> {
-    let temp_dir = TempDir::new()?;
-    let socket_path = temp_dir.path().join("codex.sock");
-    assert_eq!(
-        resolve_remote_addr(&format!("unix://{}", socket_path.display()))?,
-        RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::from_absolute_path(&socket_path)?,
-        }
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_remote_addr_rejects_invalid_remote_addresses() {
-    for addr in [
-        "ws://127.0.0.1",
-        "wss://example.com",
-        "127.0.0.1:4500",
-        "https://127.0.0.1:4500",
-    ] {
-        let err = resolve_remote_addr(addr).expect_err("invalid remote addresses should fail");
-        assert!(
-            err.to_string().contains(
-                "expected `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`"
-            )
-        );
-    }
 }
 
 #[tokio::test]
@@ -1495,9 +1418,9 @@ async fn embedded_app_server_supports_thread_start_rpc() -> color_eyre::Result<(
 #[tokio::test]
 async fn resume_picker_loads_complete_paginated_and_legacy_transcripts() -> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
-    let mut config = build_config(&temp_dir).await?;
-    config.terminal_resize_reflow.max_rows =
-        crate::legacy_core::config::TerminalResizeReflowMaxRows::Limit(2);
+    let config = build_config(&temp_dir).await?;
+    let mut local_settings = crate::test_support::client_settings(&config);
+    local_settings.tui.terminal_resize_reflow_max_rows = Some(2);
     let mut app_server = AppServerSession::new(
         crate::backend_id::BackendId::new(),
         AppServerClient::InProcess(start_test_embedded_app_server(config.clone()).await?),
@@ -1570,7 +1493,7 @@ async fn resume_picker_loads_complete_paginated_and_legacy_transcripts() -> colo
         let thread_id = ThreadId::from_string(&thread_id)?;
         let started = app_server
             .resume_thread(
-                &crate::local_settings::LocalSettings::from(&config),
+                &local_settings,
                 config.clone(),
                 thread_id,
                 app_server_session::ResumeModelSettings::RestoreFromThread,

@@ -103,8 +103,7 @@ fn submit_prompt(app: &mut App, prompt: &str) {
 
 fn drain_active_thread_events(app: &mut App) {
     while let Some(event) = app
-        .active_thread_rx
-        .as_mut()
+        .active_thread_rx_mut()
         .and_then(|receiver| receiver.try_recv().ok())
     {
         app.handle_thread_event_now(event);
@@ -140,7 +139,7 @@ async fn next_turn_started(
     }
 }
 
-pub(super) async fn wait_for_turn_completed(
+pub(in crate::app) async fn wait_for_turn_completed(
     app: &mut App,
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
@@ -242,7 +241,13 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
         app.chat_widget
             .apply_external_edit(UNSENT_DRAFT.to_string());
         loop {
-            let event = server.next_event().await.expect("moderation metadata");
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(5), server.next_event())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("timed out waiting for {domain} moderation metadata")
+                    })
+                    .expect("moderation metadata");
             let is_metadata = matches!(&event.event, AppServerEvent::ServerNotification(notification)
             if matches!(notification.as_ref(), ServerNotification::TurnModerationMetadata(_)));
             app.handle_backend_event(&server, event).await;
@@ -272,7 +277,10 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
             continue;
         }
         if domain == "bio" {
-            assert!(loading.contains("Finding an explanation and safer ways to continue…"));
+            assert!(
+                loading
+                    .contains("I can’t help with this request. Preparing alternative suggestions…")
+            );
             assert!(notice.contains("research and safety considerations."));
             continue;
         }
@@ -363,7 +371,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
     app.start_agents_overview_session(
         &mut tui,
         &mut server,
-        Some(cwd.clone().abs()),
+        Some(cwd.clone()),
         /*managed_worktree*/ None,
         /*startup_draft*/ None,
     )
@@ -378,7 +386,7 @@ async fn embedded_session_switch_routes_background_approval_and_restores_draft()
     app.start_agents_overview_session(
         &mut tui,
         &mut server,
-        Some(cwd.abs()),
+        Some(cwd),
         /*managed_worktree*/ None,
         /*startup_draft*/ None,
     )
@@ -538,10 +546,13 @@ stream_max_retries = 0
             crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
         )
         .await?;
-    for cwd in [&app.config.cwd, &other.session.cwd] {
+    for cwd in [
+        app.config.cwd.to_path_buf(),
+        other.session.cwd.to_path_buf(),
+    ] {
         crate::legacy_core::config::set_project_trust_level(
             app.config.codex_home.as_path(),
-            cwd.as_path(),
+            &cwd,
             codex_protocol::config_types::TrustLevel::Trusted,
         )
         .map_err(std::io::Error::other)?;
@@ -792,6 +803,7 @@ async fn run_safety_retry(
         model.tool_mode = Some(ToolMode::Direct);
         if scenario == SafetyRetryScenario::UnsupportedPermissions && model.slug == FASTER_MODEL {
             model.available_access_programs = Some(ModelAccessPrograms {
+                daybreak_availability: Default::default(),
                 cyber: vec![CyberAccessProgram::Standard],
             });
         }
@@ -838,6 +850,8 @@ goals = true
                 .cloned()
                 .map(Into::into)
                 .collect(),
+            // This scenario switches the thread to OpenAI before retrying.
+            Some("openai".to_string()),
         ));
     }
     app.config.model_catalog = Some(model_catalog);
