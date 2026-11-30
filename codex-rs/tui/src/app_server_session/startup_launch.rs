@@ -12,8 +12,10 @@ use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub(crate) struct StartupLaunchChoices {
+    pub(crate) service_tier: Option<Option<String>>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<serde_json::Value>,
+    pub(crate) accepted_model_migration: bool,
     provider: Option<String>,
     selected_profile: bool,
     pub(super) approval_policy: StartupApprovalPolicy,
@@ -40,9 +42,24 @@ impl StartupLaunchChoices {
         cli_overrides: &[(String, toml::Value)],
         harness_overrides: &ConfigOverrides,
         loader_overrides: &LoaderOverrides,
+        layers: &codex_config::ConfigLayerStack,
     ) -> Self {
+        let service_tier = harness_overrides
+            .service_tier
+            .clone()
+            .or_else(|| super::launch_overrides::launch_tier(layers).map(Some));
+        let model = harness_overrides.model.clone().or_else(|| {
+            super::launch_value(layers, "model")?
+                .as_str()
+                .map(str::to_owned)
+        });
+        let effort = super::launch_value(layers, "model_reasoning_effort")
+            .map(|value| serde_json::json!(value));
         if loader_overrides.user_config_profile.is_some() {
             return Self {
+                service_tier,
+                model,
+                effort,
                 provider: harness_overrides.model_provider.clone(),
                 selected_profile: true,
                 ..Self::default()
@@ -89,13 +106,10 @@ impl StartupLaunchChoices {
             StartupApprovalPolicy::Invocation(None)
         };
         Self {
-            model: harness_overrides.model.clone().or_else(|| {
-                value("model")
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned)
-            }),
-            effort: value("model_reasoning_effort")
-                .and_then(|value| serde_json::to_value(value).ok()),
+            service_tier,
+            model,
+            effort,
+            accepted_model_migration: false,
             provider: harness_overrides.model_provider.clone().or_else(|| {
                 value("model_provider")
                     .and_then(toml::Value::as_str)
@@ -109,6 +123,22 @@ impl StartupLaunchChoices {
                     .or_else(|| value("approvals_reviewer")?.clone().try_into().ok())
                     .map(Into::into),
             ),
+        }
+    }
+
+    pub(crate) fn apply_model_defaults(
+        &mut self,
+        defaults: Option<&codex_app_server_protocol::NewThreadModelDefaults>,
+    ) {
+        if self.model.is_none()
+            && self.effort.is_none()
+            && let Some(defaults) = defaults
+        {
+            self.model.clone_from(&defaults.model);
+            self.effort = defaults
+                .model_reasoning_effort
+                .as_ref()
+                .map(|effort| serde_json::json!(effort));
         }
     }
 
@@ -133,16 +163,6 @@ impl StartupLaunchChoices {
         if let StartupApprovalPolicy::ConfigOverride(overrides) = self.approval_policy {
             params.config.get_or_insert_default().extend(overrides);
         }
-        params.model = self.model;
         params.model_provider = self.provider;
-        if let Some(overrides) = params.config.as_mut() {
-            overrides.remove("model_reasoning_effort");
-        }
-        if let Some(effort) = self.effort {
-            params
-                .config
-                .get_or_insert_default()
-                .insert("model_reasoning_effort".into(), effort);
-        }
     }
 }
