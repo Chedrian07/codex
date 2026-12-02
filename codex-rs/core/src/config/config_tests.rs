@@ -1464,6 +1464,7 @@ fn config_toml_deserializes_model_availability_nux() {
         cfg.tui.expect("tui config should deserialize"),
         Tui {
             default_hosts: Default::default(),
+            default_cloud_environments: Default::default(),
             notification_settings: TuiNotificationSettings::default(),
             animations: true,
             screen_reader_detection_done: None,
@@ -1478,6 +1479,7 @@ fn config_toml_deserializes_model_availability_nux() {
             raw_output_mode: false,
             fullscreen_transcript: true,
             collapse_turn_details: true,
+            max_conversation_width: None,
             sidebar_width_percent: None,
             mouse_scroll_speed: None,
             copy_on_select: Default::default(),
@@ -4855,6 +4857,7 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
         tui,
         Tui {
             default_hosts: Default::default(),
+            default_cloud_environments: Default::default(),
             notification_settings: TuiNotificationSettings::default(),
             animations: true,
             screen_reader_detection_done: None,
@@ -4869,6 +4872,7 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
             raw_output_mode: false,
             fullscreen_transcript: true,
             collapse_turn_details: true,
+            max_conversation_width: None,
             sidebar_width_percent: None,
             mouse_scroll_speed: None,
             copy_on_select: Default::default(),
