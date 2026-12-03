@@ -2066,6 +2066,7 @@ dependencies = [
  "codex-model-provider",
  "codex-model-provider-info",
  "codex-plugin",
+ "codex-plugin-archive-verification",
  "codex-protocol",
  "codex-runtime-agent-instance",
  "codex-state",
@@ -3728,6 +3729,7 @@ dependencies = [
  "codex-runtime-agent-instance",
  "serde_json",
  "tokio",
+ "tokio-util",
  "wiremock",
 ]
 
@@ -4161,7 +4163,8 @@ version = "0.0.0"
 dependencies = [
  "codex-core",
  "codex-http-client",
- "codex-model-provider-info",
+ "openssl-sys",
+ "rustls",
  "serde_json",
  "tokio",
  "tracing",
@@ -4657,10 +4660,11 @@ dependencies = [
  "bytes",
  "codex-core",
  "codex-http-client",
- "codex-model-provider-info",
  "futures",
  "memchr",
+ "openssl-sys",
  "pretty_assertions",
+ "rustls",
  "semver",
  "serde_json",
  "tokio",
@@ -4752,6 +4756,7 @@ dependencies = [
  "codex-http-client",
  "codex-login",
  "codex-otel",
+ "codex-utils-cargo-bin",
  "codex-utils-path-uri",
  "hex",
  "http 1.4.0",
@@ -5763,10 +5768,12 @@ dependencies = [
 name = "codex-utils-oss"
 version = "0.0.0"
 dependencies = [
- "codex-core",
+ "codex-http-client",
  "codex-lmstudio",
  "codex-model-provider-info",
  "codex-ollama",
+ "pretty_assertions",
+ "tokio",
 ]
 
 [[package]]
@@ -12939,7 +12946,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.3",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12952,7 +12959,7 @@ dependencies = [
  "libc",
  "log",
  "socket2 0.6.3",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

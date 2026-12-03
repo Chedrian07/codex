@@ -4,7 +4,6 @@ use crate::config::edit::apply_blocking;
 use crate::context::ContextualUserFragment;
 use crate::plugins::plugins_manager_for_config;
 use crate::session::multi_agents::resolve_usage_hints;
-use assert_matches::assert_matches;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerSource;
@@ -43,7 +42,6 @@ use codex_config::permissions_toml::PermissionsToml;
 use codex_config::permissions_toml::WorkspaceRootsToml;
 use codex_config::types::AppToolApproval;
 use codex_config::types::ApprovalsReviewer;
-use codex_config::types::BundledSkillsConfig;
 use codex_config::types::FeedbackConfigToml;
 use codex_config::types::HistoryPersistence;
 use codex_config::types::McpServerEnvVar;
@@ -54,21 +52,14 @@ use codex_config::types::MemoriesConfig;
 use codex_config::types::MemoriesToml;
 use codex_config::types::ModelAvailabilityNuxConfig;
 use codex_config::types::Notice;
-use codex_config::types::NotificationCondition;
-use codex_config::types::NotificationMethod;
-use codex_config::types::Notifications;
 use codex_config::types::OtelConfigToml;
 use codex_config::types::OtelExporterKind;
 use codex_config::types::ResumeCwdMode;
 use codex_config::types::SandboxWorkspaceWrite;
 use codex_config::types::SessionPickerViewMode;
-use codex_config::types::SkillsConfig;
 use codex_config::types::ToolSuggestDisabledTool;
 use codex_config::types::ToolSuggestDiscoverableType;
 use codex_config::types::Tui;
-use codex_config::types::TuiKeymap;
-use codex_config::types::TuiNotificationSettings;
-use codex_config::types::TuiPetAnchor;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_config::types::WindowsToml;
 use codex_exec_server::LOCAL_FS;
@@ -105,7 +96,6 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol_test_support::ContentItemTestExt;
 use codex_utils_path_uri::LegacyAppPathString;
-use serde::Deserialize;
 use tempfile::tempdir;
 
 use super::*;
@@ -450,112 +440,6 @@ async fn goal_max_token_budget_requires_positive_integer() {
             "invalid goal token budget should be rejected: {invalid}"
         );
     }
-}
-
-#[test]
-fn parses_bundled_skills_config() {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[skills]
-include_instructions = false
-max_context_tokens = 1200
-
-[skills.bundled]
-enabled = false
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.skills,
-        Some(SkillsConfig {
-            bundled: Some(BundledSkillsConfig { enabled: false }),
-            include_instructions: Some(false),
-            max_context_tokens: std::num::NonZeroUsize::new(1_200),
-            config: Vec::new(),
-        })
-    );
-
-    assert!(toml::from_str::<ConfigToml>("[skills]\nmax_context_tokens = 0\n").is_err());
-}
-
-#[test]
-fn tools_web_search_true_deserializes_to_none() {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[tools]
-web_search = true
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tools,
-        Some(ToolsToml {
-            web_search: None,
-            experimental_request_user_input: None,
-            update_plan: None,
-        })
-    );
-}
-
-#[test]
-fn tools_web_search_false_deserializes_to_none() {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[tools]
-web_search = false
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tools,
-        Some(ToolsToml {
-            web_search: None,
-            experimental_request_user_input: None,
-            update_plan: None,
-        })
-    );
-}
-
-#[test]
-fn tools_experimental_request_user_input_defaults_to_enabled() {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[tools.experimental_request_user_input]
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tools,
-        Some(ToolsToml {
-            web_search: None,
-            experimental_request_user_input: Some(ExperimentalRequestUserInput { enabled: true }),
-            update_plan: None,
-        })
-    );
-}
-
-#[test]
-fn tools_experimental_request_user_input_can_be_disabled() {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[tools.experimental_request_user_input]
-enabled = false
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tools,
-        Some(ToolsToml {
-            web_search: None,
-            experimental_request_user_input: Some(ExperimentalRequestUserInput { enabled: false }),
-            update_plan: None,
-        })
-    );
 }
 
 #[tokio::test]
@@ -1096,46 +980,6 @@ async fn load_config_from_toml(config_toml: &str) -> std::io::Result<Config> {
     .await
 }
 
-#[test]
-fn rejects_provider_auth_with_env_key() {
-    let err = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.corp]
-name = "Corp"
-env_key = "CORP_TOKEN"
-
-[model_providers.corp.auth]
-command = "print-token"
-"#,
-    )
-    .unwrap_err();
-
-    assert!(
-        err.to_string()
-            .contains("model_providers.corp: provider auth cannot be combined with env_key")
-    );
-}
-
-#[test]
-fn rejects_provider_aws_for_custom_provider() {
-    let err = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.custom]
-name = "Custom Provider"
-
-[model_providers.custom.aws]
-profile = "codex-bedrock"
-"#,
-    )
-    .unwrap_err();
-
-    assert!(
-        err.to_string().contains(
-            "model_providers.custom: provider aws is only supported for `amazon-bedrock`"
-        )
-    );
-}
-
 #[tokio::test]
 async fn managed_residency_warns_about_provider_header_overrides_without_mutating_config()
 -> std::io::Result<()> {
@@ -1214,33 +1058,6 @@ env_http_headers = { "x-openai-internal-codex-residency" = "CODEX_TEST_UNSET_RES
     }
 
     Ok(())
-}
-
-#[test]
-fn accepts_amazon_bedrock_aws_profile_override() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.amazon-bedrock.aws]
-profile = "codex-bedrock"
-region = "us-west-2"
-"#,
-    )
-    .expect("Amazon Bedrock AWS overrides should deserialize");
-
-    assert_eq!(
-        cfg.model_providers
-            .get("amazon-bedrock")
-            .and_then(|provider| provider.aws.as_ref())
-            .and_then(|aws| aws.profile.as_deref()),
-        Some("codex-bedrock")
-    );
-    assert_eq!(
-        cfg.model_providers
-            .get("amazon-bedrock")
-            .and_then(|provider| provider.aws.as_ref())
-            .and_then(|aws| aws.region.as_deref()),
-        Some("us-west-2")
-    );
 }
 
 #[tokio::test]
@@ -1432,116 +1249,6 @@ command = "print-token"
     assert_eq!(config.model_provider, expected_provider);
 }
 
-#[test]
-fn config_toml_rejects_unsupported_amazon_bedrock_overrides() {
-    let err = toml::from_str::<ConfigToml>(
-        r#"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock]
-name = "Custom Bedrock"
-requires_openai_auth = true
-supports_websockets = true
-"#,
-    )
-    .expect_err("Amazon Bedrock unsupported overrides should fail validation");
-    assert!(err.to_string().contains(
-        "model_providers.amazon-bedrock only supports changing `base_url`, `auth`, `http_headers`, `aws.profile`, `aws.region`, `aws.credential_export`, and `aws.auth_refresh`; other non-default provider fields are not supported"
-    ));
-}
-
-#[test]
-fn config_toml_deserializes_model_availability_nux() {
-    let toml = r#"
-[tui.model_availability_nux]
-"gpt-foo" = 2
-"gpt-bar" = 4
-"#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for TUI NUX");
-
-    assert_eq!(
-        cfg.tui.expect("tui config should deserialize"),
-        Tui {
-            default_hosts: Default::default(),
-            default_cloud_environments: Default::default(),
-            notification_settings: TuiNotificationSettings::default(),
-            animations: true,
-            screen_reader_detection_done: None,
-            effects: Default::default(),
-            rendering: Default::default(),
-            show_tooltips: true,
-            show_server_version_notice: true,
-            auto_recap: true,
-            disable_paste_burst: None,
-            vim_mode_default: false,
-            question_esc_back: true,
-            raw_output_mode: false,
-            fullscreen_transcript: true,
-            collapse_turn_details: true,
-            max_conversation_width: None,
-            sidebar_width_percent: None,
-            mouse_scroll_speed: None,
-            copy_on_select: Default::default(),
-            copy_on_select_clear_selection: false,
-            right_click_paste: Default::default(),
-            alternate_screen: AltScreenMode::default(),
-            status_line: None,
-            status_line_provider: None,
-            status_line_use_colors: true,
-            terminal_title: None,
-            theme: None,
-            pet: None,
-            pet_anchor: TuiPetAnchor::Composer,
-            session_picker_view: None,
-            agents_overview_grouping: Default::default(),
-            resume_cwd: None,
-            keymap: TuiKeymap::default(),
-            quick_dials: BTreeMap::new(),
-            model_availability_nux: ModelAvailabilityNuxConfig {
-                shown_count: HashMap::from([
-                    ("gpt-bar".to_string(), 4),
-                    ("gpt-foo".to_string(), 2),
-                ]),
-            },
-            terminal_resize_reflow_max_rows: None,
-        }
-    );
-}
-
-#[test]
-fn config_toml_deserializes_status_line_use_colors_disabled() {
-    let toml = r#"
-[tui]
-status_line_use_colors = false
-"#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for TUI config");
-
-    assert!(
-        !cfg.tui
-            .expect("tui config should deserialize")
-            .status_line_use_colors
-    );
-}
-
-#[test]
-fn config_toml_deserializes_terminal_resize_reflow_config() {
-    let toml = r#"
-[tui]
-terminal_resize_reflow_max_rows = 9000
-"#;
-    let cfg: ConfigToml =
-        toml::from_str(toml).expect("TOML deserialization should succeed for resize reflow config");
-
-    assert_eq!(
-        cfg.tui
-            .expect("tui config should deserialize")
-            .terminal_resize_reflow_max_rows,
-        Some(9000)
-    );
-}
-
 #[tokio::test]
 async fn runtime_config_defaults_model_availability_nux() {
     let cfg = Config::load_from_base_config_with_overrides(
@@ -1555,21 +1262,6 @@ async fn runtime_config_defaults_model_availability_nux() {
     assert_eq!(
         cfg.model_availability_nux,
         ModelAvailabilityNuxConfig::default()
-    );
-}
-
-#[test]
-fn test_tui_vim_mode_default_true() {
-    let toml = r#"
-        [tui]
-        vim_mode_default = true
-    "#;
-    let parsed: ConfigToml = toml::from_str(toml).expect("deserialize vim_mode_default=true");
-    assert!(
-        parsed
-            .tui
-            .expect("config should include tui section")
-            .vim_mode_default
     );
 }
 
@@ -4762,141 +4454,6 @@ async fn permissions_profiles_allow_network_enablement() -> std::io::Result<()> 
     Ok(())
 }
 
-#[test]
-fn tui_theme_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-theme = "dracula"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().and_then(|t| t.theme.as_deref()),
-        Some("dracula"),
-    );
-}
-
-#[test]
-fn tui_session_picker_view_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-session_picker_view = "dense"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().and_then(|t| t.session_picker_view),
-        Some(SessionPickerViewMode::Dense),
-    );
-}
-
-#[test]
-fn tui_resume_cwd_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-resume_cwd = "current"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().and_then(|t| t.resume_cwd),
-        Some(ResumeCwdMode::Current),
-    );
-}
-
-#[test]
-fn tui_pet_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-pet = "chefito"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().and_then(|t| t.pet.as_deref()),
-        Some("chefito"),
-    );
-}
-
-#[test]
-fn tui_pet_anchor_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-pet_anchor = "screen-bottom"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().map(|t| t.pet_anchor),
-        Some(TuiPetAnchor::ScreenBottom),
-    );
-}
-
-#[test]
-fn tui_pet_anchor_rejects_unknown_value() {
-    let cfg = r#"
-[tui]
-pet_anchor = "bottom"
-"#;
-    let err = toml::from_str::<ConfigToml>(cfg).expect_err("reject unknown pet anchor");
-    let err = err.to_string();
-    assert!(
-        err.contains("unknown variant `bottom`")
-            && err.contains("composer")
-            && err.contains("screen-bottom"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn tui_config_missing_notifications_field_defaults_to_enabled() {
-    let cfg = r#"
-[tui]
-"#;
-
-    let parsed =
-        toml::from_str::<ConfigToml>(cfg).expect("TUI config without notifications should succeed");
-    let tui = parsed.tui.expect("config should include tui section");
-
-    assert_eq!(
-        tui,
-        Tui {
-            default_hosts: Default::default(),
-            default_cloud_environments: Default::default(),
-            notification_settings: TuiNotificationSettings::default(),
-            animations: true,
-            screen_reader_detection_done: None,
-            effects: Default::default(),
-            rendering: Default::default(),
-            show_tooltips: true,
-            show_server_version_notice: true,
-            auto_recap: true,
-            disable_paste_burst: None,
-            vim_mode_default: false,
-            question_esc_back: true,
-            raw_output_mode: false,
-            fullscreen_transcript: true,
-            collapse_turn_details: true,
-            max_conversation_width: None,
-            sidebar_width_percent: None,
-            mouse_scroll_speed: None,
-            copy_on_select: Default::default(),
-            copy_on_select_clear_selection: false,
-            right_click_paste: Default::default(),
-            alternate_screen: AltScreenMode::Auto,
-            status_line: None,
-            status_line_provider: None,
-            status_line_use_colors: true,
-            terminal_title: None,
-            theme: None,
-            pet: None,
-            pet_anchor: TuiPetAnchor::Composer,
-            session_picker_view: None,
-            agents_overview_grouping: Default::default(),
-            resume_cwd: None,
-            keymap: TuiKeymap::default(),
-            quick_dials: BTreeMap::new(),
-            model_availability_nux: ModelAvailabilityNuxConfig::default(),
-            terminal_resize_reflow_max_rows: None,
-        }
-    );
-}
-
 #[tokio::test]
 async fn runtime_config_resolves_disable_paste_burst() -> anyhow::Result<()> {
     for (toml, expected) in [
@@ -7787,57 +7344,6 @@ approval_mode = "approve"
     );
 }
 
-#[test]
-fn desktop_toml_round_trips_opaque_nested_values() -> anyhow::Result<()> {
-    let parsed = toml::from_str::<ConfigToml>(
-        r#"
-[desktop]
-appearanceTheme = "dark"
-selected-avatar-id = "codex"
-recentViews = ["threads", "settings"]
-
-[desktop.workspace]
-collapsed = true
-width = 320
-pane = { selected = "console", expanded = false }
-"#,
-    )?;
-
-    let desktop = parsed
-        .desktop
-        .as_ref()
-        .expect("desktop settings should deserialize");
-    assert_eq!(
-        desktop.get("appearanceTheme"),
-        Some(&serde_json::json!("dark"))
-    );
-    assert_eq!(
-        desktop.get("selected-avatar-id"),
-        Some(&serde_json::json!("codex"))
-    );
-    assert_eq!(
-        desktop.get("recentViews"),
-        Some(&serde_json::json!(["threads", "settings"]))
-    );
-    assert_eq!(
-        desktop.get("workspace"),
-        Some(&serde_json::json!({
-            "collapsed": true,
-            "width": 320,
-            "pane": {
-                "selected": "console",
-                "expanded": false,
-            },
-        }))
-    );
-
-    let serialized = toml::to_string(&parsed)?;
-    let reparsed = toml::from_str::<ConfigToml>(&serialized)?;
-    assert_eq!(reparsed.desktop, parsed.desktop);
-
-    Ok(())
-}
-
 #[tokio::test]
 async fn to_mcp_config_preserves_apps_feature_from_config() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
@@ -9150,23 +8656,6 @@ fn guardian_v3_validates_each_custom_prompt(
     }
 }
 
-#[test]
-fn config_toml_deserializes_auto_review_policy() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-[auto_review]
-policy = "Use the user-configured guardian policy."
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    let auto_review = cfg.auto_review.as_ref().expect("auto-review config");
-    assert_eq!(
-        auto_review.policy.as_deref(),
-        Some("Use the user-configured guardian policy.")
-    );
-}
-
 #[test_case::test_case("", codex_protocol::TranscriptFormat::Line; "default_line")]
 #[test_case::test_case("[guardianv2]\ntranscript_mode = 'line'", codex_protocol::TranscriptFormat::Line; "explicit_line")]
 #[test_case::test_case("[guardianv2]\ntranscript_mode = 'json'", codex_protocol::TranscriptFormat::Json; "explicit_json")]
@@ -10383,25 +9872,6 @@ model = "gpt-5-mini"
     Ok(())
 }
 
-#[test]
-fn legacy_agent_job_max_runtime_seconds_is_accepted_as_noop() {
-    let parsed = toml::from_str::<ConfigToml>(
-        r#"
-[agents]
-job_max_runtime_seconds = 900
-"#,
-    )
-    .expect("legacy agent job setting should deserialize");
-
-    assert_eq!(
-        parsed.agents,
-        Some(AgentsToml {
-            job_max_runtime_seconds: Some(900),
-            ..Default::default()
-        })
-    );
-}
-
 #[tokio::test]
 async fn legacy_multi_agent_opt_out_survives_a_session_override() -> std::io::Result<()> {
     let home = TempDir::new()?;
@@ -10463,27 +9933,6 @@ async fn load_config_resolves_agent_controls() -> std::io::Result<()> {
     );
 
     Ok(())
-}
-
-#[test]
-fn agents_max_threads_alias_matches_canonical_config() {
-    let canonical: ConfigToml = toml::from_str(
-        r#"[agents]
-max_concurrent_threads_per_session = 7
-"#,
-    )
-    .expect("canonical agents thread limit should parse");
-    let legacy: ConfigToml = toml::from_str(
-        r#"[agents]
-max_threads = 7
-"#,
-    )
-    .expect("legacy agents thread limit should parse");
-
-    assert_eq!(legacy, canonical);
-    let serialized = toml::to_string(&legacy).expect("agents config should serialize");
-    assert!(serialized.contains("max_concurrent_threads_per_session = 7"));
-    assert!(!serialized.contains("max_threads"));
 }
 
 #[tokio::test]
@@ -11184,6 +10633,7 @@ async fn test_requirements_web_search_mode_allowlist_does_not_warn_when_unset() 
         allow_managed_hooks_only: None,
         allow_appshots: None,
         allow_remote_control: None,
+        allow_local: None,
         allow_browser_and_computer_use: None,
         computer_use: None,
         browser_use: None,
@@ -12807,18 +12257,28 @@ fn retired_feature_requirements_do_not_pin_configured_values(
     Ok(())
 }
 
+#[test_case::test_case("", ApprovalsReviewer::AutoReview; "workspace")]
+#[test_case::test_case("approval_policy = 'never'", ApprovalsReviewer::User; "never")]
+#[test_case::test_case("model_provider = 'ollama'", ApprovalsReviewer::User; "other_provider")]
+#[test_case::test_case("approvals_reviewer = 'user'", ApprovalsReviewer::User; "explicit_manual")]
+#[test_case::test_case("[features]\nguardian_approval = false", ApprovalsReviewer::User; "disabled")]
 #[tokio::test]
-async fn approvals_reviewer_defaults_to_manual_only_without_guardian_feature() -> std::io::Result<()>
-{
+async fn approvals_reviewer_workspace_default(
+    contents: &str,
+    expected: ApprovalsReviewer,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        format!("default_permissions = ':workspace'\n{contents}"),
+    )?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
         .build()
         .await?;
 
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
+    assert_eq!(config.approvals_reviewer, expected);
     Ok(())
 }
 
@@ -12853,16 +12313,16 @@ include_instructions = false
     Ok(())
 }
 
+#[test_case::test_case("default_permissions = ':read-only'"; "read_only")]
+#[test_case::test_case("default_permissions = ':danger-full-access'"; "full_access")]
+#[test_case::test_case("approval_policy = { granular = { sandbox_approval = false, rules = false, request_permissions = true, mcp_elicitations = false } }"; "granular_request_permissions")]
+#[test_case::test_case("approval_policy = { granular = { sandbox_approval = false, rules = false, request_permissions = false, mcp_elicitations = false } }"; "granular_no_requests")]
 #[tokio::test]
-async fn approvals_reviewer_stays_manual_only_when_guardian_feature_is_enabled()
--> std::io::Result<()> {
+async fn approvals_reviewer_stays_manual_outside_workspace_write(
+    contents: &str,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features]
-guardian_approval = true
-"#,
-    )?;
+    std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), contents)?;
 
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
@@ -12874,42 +12334,32 @@ guardian_approval = true
     Ok(())
 }
 
+#[test_case::test_case("default_permissions = ':workspace'", "allowed_approvals_reviewers = ['user']", ApprovalsReviewer::User; "require_manual")]
+#[test_case::test_case("default_permissions = ':read-only'", "allowed_approvals_reviewers = ['guardian_subagent']", ApprovalsReviewer::AutoReview; "require_auto_review")]
+#[test_case::test_case("default_permissions = ':workspace'\napproval_policy = 'never'", "allowed_approval_policies = ['on-request']", ApprovalsReviewer::AutoReview; "effective_approval_policy")]
 #[tokio::test]
-async fn approvals_reviewer_can_be_set_in_config_without_guardian_approval() -> std::io::Result<()>
-{
+async fn approvals_reviewer_defaults_follow_requirements(
+    contents: &str,
+    requirements: &str,
+    expected: ApprovalsReviewer,
+) -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"approvals_reviewer = "user"
-"#,
-    )?;
-
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .build()
-        .await?;
-
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
-    Ok(())
-}
-
-#[tokio::test]
-async fn requirements_disallowing_default_approvals_reviewer_falls_back_to_required_default()
--> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-
+    std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), contents)?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["guardian_subagent"]"#,
-            ),
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
         )
         .build()
         .await?;
 
-    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
+    assert_eq!(
+        (
+            config.approvals_reviewer,
+            config.requested_approvals_reviewer
+        ),
+        (expected, None)
+    );
     Ok(())
 }
 
@@ -14245,97 +13695,6 @@ async fn realtime_audio_loads_from_config_toml() -> std::io::Result<()> {
         );
     }
     Ok(())
-}
-
-#[derive(Deserialize, Debug, PartialEq)]
-struct TuiTomlTest {
-    #[serde(default, flatten)]
-    notifications: TuiNotificationSettings,
-}
-
-#[derive(Deserialize, Debug, PartialEq)]
-struct RootTomlTest {
-    tui: TuiTomlTest,
-}
-
-#[test]
-fn test_tui_notifications_true() {
-    let toml = r#"
-            [tui]
-            notifications = true
-        "#;
-    let parsed: RootTomlTest = toml::from_str(toml).expect("deserialize notifications=true");
-    assert_matches!(
-        parsed.tui.notifications.notifications,
-        Notifications::Enabled(true)
-    );
-}
-
-#[test]
-fn test_tui_notifications_custom_array() {
-    let toml = r#"
-            [tui]
-            notifications = ["foo"]
-        "#;
-    let parsed: RootTomlTest = toml::from_str(toml).expect("deserialize notifications=[\"foo\"]");
-    assert_matches!(
-        parsed.tui.notifications.notifications,
-        Notifications::Custom(ref v) if v == &vec!["foo".to_string()]
-    );
-}
-
-#[test]
-fn test_tui_notification_method() {
-    let toml = r#"
-            [tui]
-            notification_method = "bel"
-        "#;
-    let parsed: RootTomlTest =
-        toml::from_str(toml).expect("deserialize notification_method=\"bel\"");
-    assert_eq!(parsed.tui.notifications.method, NotificationMethod::Bel);
-}
-
-#[test]
-fn test_tui_notification_condition_defaults_to_unfocused() {
-    let toml = r#"
-            [tui]
-        "#;
-    let parsed: RootTomlTest =
-        toml::from_str(toml).expect("deserialize default notification condition");
-    assert_eq!(
-        parsed.tui.notifications.condition,
-        NotificationCondition::Unfocused
-    );
-}
-
-#[test]
-fn test_tui_notification_condition_always() {
-    let toml = r#"
-            [tui]
-            notification_condition = "always"
-        "#;
-    let parsed: RootTomlTest =
-        toml::from_str(toml).expect("deserialize notification_condition=\"always\"");
-    assert_eq!(
-        parsed.tui.notifications.condition,
-        NotificationCondition::Always
-    );
-}
-
-#[test]
-fn test_tui_notification_condition_rejects_unknown_value() {
-    let toml = r#"
-            [tui]
-            notification_condition = "background"
-        "#;
-    let err = toml::from_str::<RootTomlTest>(toml).expect_err("reject unknown condition");
-    let err = err.to_string();
-    assert!(
-        err.contains("unknown variant `background`")
-            && err.contains("unfocused")
-            && err.contains("always"),
-        "unexpected error: {err}"
-    );
 }
 
 async fn load_with_enterprise_requirement(

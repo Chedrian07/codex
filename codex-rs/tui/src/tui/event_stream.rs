@@ -161,8 +161,13 @@ impl<S: EventSource + Default> EventBroker<S> {
         state
     }
 
-    pub(super) fn pause_for_handoff(&self) -> std::io::Result<()> {
+    pub(super) fn pause_for_handoff(
+        &self,
+        #[cfg(windows)] handoff: super::TerminalHandoff,
+    ) -> std::io::Result<()> {
         let mut state = self.pause();
+        #[cfg(windows)]
+        super::windows_console::prepare_input_handoff(handoff)?;
         #[cfg(unix)]
         if let Some(palette) = &mut state.palette {
             palette.handoff(crate::terminal_probe::DEFAULT_TIMEOUT)?;
@@ -271,10 +276,10 @@ impl Default for CrosstermEventSource {
 
 impl EventSource for CrosstermEventSource {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<EventResult>> {
-        // Crossterm's Windows backend expects Win32 input records. If VT input is inherited or
-        // restored by another console client, navigation keys arrive as literal escape bytes.
+        // Other console clients can change the input mode. Keep the console
+        // aligned with the mode negotiated for this reader.
         #[cfg(windows)]
-        let _ = super::windows_console::ensure_input_record_mode();
+        let _ = super::windows_console::ensure_input_mode();
 
         let result = Pin::new(&mut self.get_mut().events).poll_next(cx);
 
@@ -282,7 +287,7 @@ impl EventSource for CrosstermEventSource {
         // after that transition as well.
         #[cfg(windows)]
         if result.is_pending() {
-            let _ = super::windows_console::ensure_input_record_mode();
+            let _ = super::windows_console::ensure_input_mode();
         }
 
         result
@@ -398,6 +403,13 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
                                 }
                             }
                         }
+                        #[cfg(unix)]
+                        if matches!(event, Event::FocusGained)
+                            && !self.terminal_focused.load(Ordering::Relaxed)
+                            && let Some(palette) = &mut state.palette
+                        {
+                            palette.request_refresh();
+                        }
                         Some(event)
                     }
                     Poll::Ready(Some(Err(_))) | Poll::Ready(None) => {
@@ -419,6 +431,15 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
             if let Some(mapped) = poll_result.and_then(|event| self.map_crossterm_event(event)) {
                 return Poll::Ready(Some(mapped));
             }
+        }
+    }
+
+    /// Await a frame without consuming input during a pending terminal handoff.
+    pub(crate) async fn next_event(&mut self, draw_only: bool) -> Option<TuiEvent> {
+        if draw_only {
+            std::future::poll_fn(|cx| self.poll_draw_event(cx)).await
+        } else {
+            tokio_stream::StreamExt::next(self).await
         }
     }
 
@@ -480,8 +501,6 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
             Event::Paste(pasted) => Some(TuiEvent::Paste(pasted)),
             Event::FocusGained => {
                 self.terminal_focused.store(true, Ordering::Relaxed);
-                // Keep the startup-cached palette: querying terminal colors here blocks the
-                // input loop, and a direct probe would discard keys typed during the refresh.
                 Some(TuiEvent::FocusGained)
             }
             Event::FocusLost => {

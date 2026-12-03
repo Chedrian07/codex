@@ -174,16 +174,14 @@ impl ThreadConfigSnapshot {
         &self.environments.environments
     }
 
-    /// Whether the primary environment has resolved configuration, if one is selected.
-    pub fn is_primary_environment_configured(&self) -> bool {
-        self.environment_selections()
-            .first()
-            .is_none_or(|selection| {
-                matches!(
-                    selection.config,
-                    EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
-                )
-            })
+    /// Whether every selected environment has resolved configuration.
+    pub fn are_environments_configured(&self) -> bool {
+        self.environment_selections().iter().all(|selection| {
+            matches!(
+                selection.config,
+                EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
+            )
+        })
     }
 
     pub fn sandbox_policy(&self) -> SandboxPolicy {
@@ -742,7 +740,7 @@ impl CodexThread {
     /// Starts a new internal continuation turn when idle, including in Plan mode.
     /// Rejects if a newer task has started, even if it has already finished.
     /// Supply an internal response item, or empty input to wake on a result already
-    /// saved in history. An empty wake inherits the preceding turn's attribution
+    /// saved in history. An empty wake inherits the preceding turn's lineage
     /// and adds no message or user authorization.
     pub async fn continue_turn_if_idle(
         &self,

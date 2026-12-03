@@ -99,6 +99,8 @@ mod terminal_stderr;
 pub(crate) mod test_support;
 #[cfg(any(windows, test))]
 mod windows_console;
+#[cfg(windows)]
+pub(crate) use windows_console::framed_paste_enabled;
 #[cfg(any(windows, test))]
 mod windows_key_sequence;
 
@@ -517,6 +519,9 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
 
     set_panic_hook();
 
+    #[cfg(windows)]
+    windows_console::negotiate_framed_paste();
+
     #[cfg(unix)]
     let backend = CrosstermBackend::new(stdout());
 
@@ -593,7 +598,7 @@ pub(crate) fn init() -> Result<InitializedTerminal> {
     let enhanced_keys_supported = keyboard_modes::detect_keyboard_enhancement_supported();
 
     #[cfg(windows)]
-    // OSC replies can arrive after their deadline. Do not issue terminal queries before directory
+    // OSC replies can arrive after their deadline. Defer OSC color queries until directory
     // trust and other protected startup screens have finished accepting their security decisions.
     crate::terminal_palette::set_default_colors(/*colors*/ None);
 
@@ -1003,18 +1008,35 @@ impl Tui {
         self.event_broker.resume_events();
     }
 
-    /// Discover the visible Windows theme only after protected startup decisions have completed.
-    #[cfg(windows)]
+    /// Defer interactive color queries until protected startup decisions have completed.
     pub(crate) fn probe_default_colors_after_protected_startup(&mut self) {
-        self.pause_events();
-        probe_windows_default_colors();
-        self.resume_events();
-        self.frame_requester.schedule_frame();
+        // A legacy Escape key can look like the start of a delayed OSC reply.
+        #[cfg(unix)]
+        if self.enhanced_keys_supported
+            && crate::terminal_probe::da1_supported()
+            && terminal_capabilities::supports_live_palette()
+        {
+            self.event_broker
+                .enable_palette_source(self.frame_requester());
+        }
+        #[cfg(windows)]
+        {
+            self.pause_events();
+            probe_windows_default_colors();
+            self.resume_events();
+            self.frame_requester.schedule_frame();
+        }
     }
 
     /// Reclaim terminal modes and stderr after a panic hook ran inside a recovery boundary.
     pub(crate) fn recover_after_caught_panic(&mut self) -> Result<()> {
         set_modes()?;
+        #[cfg(windows)]
+        {
+            self.pause_events();
+            windows_console::negotiate_framed_paste();
+            self.resume_events();
+        }
         self._stderr_guard.recover_after_caught_panic()?;
         self.terminal.invalidate_cursor_state();
         if self.is_owned_screen() || self.mouse_capture != MouseCapture::Inherit {
@@ -1081,7 +1103,10 @@ impl Tui {
     {
         // Pause crossterm events to avoid stdin conflicts with external program `f`.
         self.link_hover.mouse = None;
-        if let Err(err) = self.event_broker.pause_for_handoff() {
+        if let Err(err) = self.event_broker.pause_for_handoff(
+            #[cfg(windows)]
+            handoff,
+        ) {
             self.resume_events();
             return Err(err.into());
         }
@@ -1162,22 +1187,14 @@ impl Tui {
         self.terminal.invalidate_cursor_state();
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
         flush_terminal_input_buffer();
+        #[cfg(windows)]
+        windows_console::negotiate_framed_paste();
 
         if was_alt_screen {
             let _ = self.enter_alt_screen();
         }
 
         crate::terminal_program_status::invalidate_terminal_program_status();
-        // A legacy Escape key can look like the start of a delayed OSC reply.
-        #[cfg(unix)]
-        if matches!(handoff, TerminalHandoff::KeepScreen)
-            && self.enhanced_keys_supported
-            && crate::terminal_probe::da1_supported()
-            && terminal_capabilities::supports_live_palette()
-        {
-            self.event_broker
-                .enable_palette_source(self.frame_requester());
-        }
         self.resume_events();
         self.schedule_screen_size_recheck(Duration::ZERO);
         output
