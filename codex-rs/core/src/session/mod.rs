@@ -2843,6 +2843,7 @@ impl Session {
         let event = TurnStartedEvent {
             turn_attribution: (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
             turn_id: turn_context.sub_id.clone(),
+            client_turn_id: turn_context.client_turn_id.clone(),
             root_turn_id: Some(turn_context.root_turn_id()),
             trace_id: turn_context.trace_id.clone(),
             started_at: turn_context.turn_timing_state.started_at_unix_secs().await,
@@ -4834,12 +4835,20 @@ impl Session {
                 session_telemetry.clone(),
             ));
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
+            extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
             extension_data.insert_arc(
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,
             );
+            if turn_context
+                .config
+                .features
+                .enabled(Feature::CompressSkillPaths)
+            {
+                extension_data.insert(codex_skills_extension::CompressSkillPaths);
+            }
             // Only skill discovery may use a turn's temporary file access. Plugin servers and
             // hooks use the session inventory because they can outlive the step.
             let turn_skill_discovery =
