@@ -75,6 +75,9 @@ mod projectless_tests;
 mod quick_dials_tests;
 #[path = "tests/unavailable_commands_tests.rs"]
 mod unavailable_commands;
+#[path = "tests/view_routing_tests.rs"]
+mod view_routing_tests;
+pub(super) use view_routing_tests::make_routed_test_app;
 
 #[path = "tests/backend_sessions_tests.rs"]
 mod backend_sessions;
@@ -703,13 +706,7 @@ async fn enqueue_primary_thread_session_replays_buffered_approval_after_attach()
     )
     .await?;
 
-    let rx = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active");
-    let event = time::timeout(Duration::from_millis(50), rx.recv())
-        .await
-        .expect("timed out waiting for buffered approval event")
-        .expect("channel closed unexpectedly");
+    let event = app.pop_active_thread_event().expect("queued approval");
 
     assert!(matches!(
         &event,
@@ -835,13 +832,7 @@ async fn resolved_buffered_approval_does_not_become_actionable_after_drain() -> 
         .dismiss_app_server_request(&resolved.request);
     while app_event_rx.try_recv().is_ok() {}
 
-    let rx = app
-        .active_thread_rx_mut()
-        .expect("primary thread receiver should be active");
-    let event = time::timeout(Duration::from_millis(50), rx.recv())
-        .await
-        .expect("timed out waiting for buffered approval event")
-        .expect("channel closed unexpectedly");
+    let event = app.pop_active_thread_event().expect("queued approval");
 
     assert!(matches!(
         &event,
@@ -1211,8 +1202,7 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
         }
     );
     assert!(
-        app.active_thread_rx()
-            .is_some_and(|receiver| !receiver.is_empty()),
+        app.has_queued_thread_events(),
         "an expired frame deadline should preserve queued notifications"
     );
     assert!(
@@ -1222,8 +1212,7 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
 
     app.drain_active_thread_events(&mut tui).await?;
     assert!(
-        app.active_thread_rx()
-            .is_some_and(tokio::sync::mpsc::Receiver::is_empty),
+        !app.has_queued_thread_events(),
         "the next foreground frame should deliver the preserved notification"
     );
     assert_eq!(
@@ -1274,17 +1263,16 @@ async fn selected_side_thread_close_is_handled_by_foreground_event_owner() -> Re
         .await?;
 
     let side_thread_id = ThreadId::new();
-    let side_channel = ThreadEventChannel::new(/*capacity*/ 1);
+    let mut side_channel = ThreadEventChannel::new(/*capacity*/ 1);
     side_channel.store.lock().await.set_session(
         test_thread_session(side_thread_id, app.config.cwd.to_path_buf()),
         Vec::new(),
     );
     side_channel
-        .sender
-        .try_send(ThreadBufferedEvent::Notification(Box::new(
+        .pending_events
+        .push_back(ThreadBufferedEvent::Notification(Box::new(
             thread_closed_notification(side_thread_id),
-        )))
-        .expect("closed side-thread notification should fit in its saved receiver");
+        )));
     app.threads
         .thread_event_channels
         .insert(side_thread_id, side_channel);
@@ -1300,9 +1288,7 @@ async fn selected_side_thread_close_is_handled_by_foreground_event_owner() -> Re
     assert_eq!(app.active_thread_id(), Some(side_thread_id));
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut events).await?;
     let event = app
-        .active_thread_rx_mut()
-        .expect("selected side thread should retain its receiver")
-        .try_recv()
+        .pop_active_thread_event()
         .expect("thread closure should remain queued for the foreground loop");
     app.handle_active_thread_event(&mut tui, &mut app_server, event)
         .await?;
@@ -1314,7 +1300,7 @@ async fn selected_side_thread_close_is_handled_by_foreground_event_owner() -> Re
             .thread_event_channels
             .contains_key(&side_thread_id)
     );
-    assert!(app.active_thread_rx().is_some());
+    assert!(app.active_thread_channel().is_some());
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut events).await?;
     app.refresh_owned_transcript(&mut tui)?;
     assert!(buffer_text(tui.terminal.previous_buffer()).contains("parent-24"));
@@ -1359,7 +1345,7 @@ async fn replay_thread_snapshot_renders_only_retained_agent_message_deltas() {
 
     app.save_active_thread_state().await;
     let snapshot = app
-        .activate_thread_for_replay(thread_id)
+        .snapshot_for_replay(thread_id)
         .await
         .expect("detached thread should reactivate for replay");
     app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
@@ -4038,6 +4024,7 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
 #[tokio::test]
 async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()> {
     let (mut app, mut app_event_rx, mut op_rx) = make_test_app_with_channels().await;
+    app.app_event_tx = AppEventSender::for_app(app.app_event_tx.app_event_tx.clone());
     // Both pane footers should fit the same way on Unix and Windows.
     std::fs::write(
         &app.local_settings.user_config_path,
@@ -8469,11 +8456,7 @@ async fn active_side_thread_renders_live_mcp_startup_notifications() {
             )),
         )
         .await;
-        let event = app
-            .active_thread_rx_mut()
-            .expect("side thread receiver")
-            .try_recv()
-            .expect("startup notification");
+        let event = app.pop_active_thread_event().expect("startup notification");
         app.handle_thread_event_now(event);
         assert_eq!(
             app.chat_widget.is_task_running_for_test(),
@@ -10273,6 +10256,7 @@ async fn resizing_empty_transcript_schedules_settled_size_recheck() {
 pub(super) fn test_turn(turn_id: &str, status: TurnStatus, items: Vec<ThreadItemPayload>) -> Turn {
     Turn {
         id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items_view: codex_app_server_protocol::TurnItemsView::Full,
         items: items.into_iter().map(ThreadItem::untimed).collect(),
@@ -12097,6 +12081,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
             turns: vec![
                 Turn {
                     id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
@@ -12115,6 +12100,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                 },
                 Turn {
                     id: "turn-2".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![
