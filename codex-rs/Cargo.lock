@@ -2211,6 +2211,7 @@ dependencies = [
  "codex-uds",
  "codex-user-verification",
  "codex-utils-absolute-path",
+ "codex-utils-audio",
  "codex-utils-cargo-bin",
  "codex-utils-cli",
  "codex-utils-json-to-toml",
@@ -2273,6 +2274,7 @@ dependencies = [
  "codex-cloud-client",
  "codex-config",
  "codex-core",
+ "codex-core-plugins",
  "codex-exec-server",
  "codex-feedback",
  "codex-git-utils",
@@ -4694,6 +4696,7 @@ dependencies = [
  "codex-api",
  "codex-http-client",
  "codex-http-headers-helper",
+ "codex-model-provider-info",
  "codex-protocol",
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
@@ -5164,6 +5167,7 @@ dependencies = [
  "tree-sitter-powershell",
  "url",
  "which 8.0.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

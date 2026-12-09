@@ -19,6 +19,34 @@ pub(super) const AGENT_PICKER_VIEW_ID: &str = "agent-picker";
 const AGENT_PICKER_PAGE_SIZE: u32 = 100;
 const AGENT_PICKER_MAX_THREADS: usize = 1_000;
 
+impl ThreadView {
+    fn refresh_collab_rows(&mut self, mut overlay: Option<&mut Overlay>) -> bool {
+        let cells = &mut self.transcript_cells;
+        let mut changed = false;
+        for index in 0..cells.len() {
+            let Some(updated) = cells[index]
+                .as_any()
+                .downcast_ref::<CollabHistoryCell>()
+                .and_then(|cell| cell.refreshed(|id| self.chat_widget.collab_agent_metadata(id)))
+            else {
+                continue;
+            };
+            let replacement: Arc<dyn HistoryCell> = Arc::new(updated);
+            let range = index..index + 1;
+            self.transcript_view
+                .replace_range(cells, range.clone(), &replacement);
+            self.native_history
+                .consolidate(&cells[range.clone()], &replacement);
+            if let Some(Overlay::Transcript(overlay)) = overlay.as_deref_mut() {
+                overlay.consolidate_cells(range, Arc::clone(&replacement));
+            }
+            cells[index] = replacement;
+            changed = true;
+        }
+        changed
+    }
+}
+
 impl App {
     pub(super) fn prepare_collab_history(
         &mut self,
@@ -44,43 +72,19 @@ impl App {
 
     pub(super) fn refresh_collab_history(&mut self) {
         let mut changed = false;
-        let thread_view = self.thread_views.current_mut();
-        let focused = (
-            &mut thread_view.transcript_cells,
-            &mut thread_view.transcript_view,
-            true,
-        );
-        let parked = self
-            .threads
-            .side_companions
-            .values_mut()
-            .map(|pane| (&mut pane.cells, &mut pane.view, false));
-        for (cells, view, is_focused) in std::iter::once(focused).chain(parked) {
-            for index in 0..cells.len() {
-                let Some(updated) = cells[index]
-                    .as_any()
-                    .downcast_ref::<CollabHistoryCell>()
-                    .and_then(|cell| {
-                        cell.refreshed(|id| thread_view.chat_widget.collab_agent_metadata(id))
-                    })
-                else {
-                    continue;
-                };
-                let replacement: Arc<dyn HistoryCell> = Arc::new(updated);
-                let range = index..index + 1;
-                view.replace_range(cells, range.clone(), &replacement);
-                if is_focused {
-                    // Update pending output without rewriting scrollback already handed to the terminal.
-                    thread_view
-                        .native_history
-                        .consolidate(&cells[range.clone()], &replacement);
-                    if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-                        overlay.consolidate_cells(range, Arc::clone(&replacement));
-                    }
-                }
-                cells[index] = replacement;
-                changed = true;
+        let selected = self.thread_views.current_key();
+        let metadata = Arc::clone(&self.chat_widget.collab_agent_metadata);
+        for (key, view) in self
+            .thread_views
+            .iter_including_voice_mut(&mut self.background_voice)
+        {
+            if let (Some(selected), Some(key)) = (selected, key)
+                && key.backend_id != selected.backend_id
+            {
+                continue;
             }
+            view.chat_widget.collab_agent_metadata = Arc::clone(&metadata);
+            changed |= view.refresh_collab_rows(self.overlay.as_mut().filter(|_| key == selected));
         }
         if changed {
             self.chat_widget.request_redraw();

@@ -79,6 +79,8 @@ use crate::text_formatting::proper_join;
 use crate::token_usage::TokenUsage;
 use crate::token_usage::TokenUsageInfo;
 use crate::version::CODEX_CLI_VERSION;
+use codex_app_server_client::CloudRecoverySignInChanged;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::AddCreditsNudgeCreditType;
 use codex_app_server_protocol::AddCreditsNudgeEmailStatus;
 use codex_app_server_protocol::AppSummary;
@@ -347,7 +349,6 @@ mod security_setup;
 pub(crate) use backend_banners::AutomaticModelSwitchReason;
 mod protocol;
 pub(crate) use protocol::final_agent_message;
-pub(crate) use protocol::needs_agent_message;
 mod protocol_requests;
 mod rate_limits;
 mod usage_notice;
@@ -444,9 +445,11 @@ use self::user_messages::UserMessageHistoryRecord;
 use self::user_messages::UserMessageSource;
 use self::user_messages::app_server_text_elements;
 pub(crate) use self::user_messages::create_initial_user_message;
+#[cfg(test)]
 pub(crate) use self::user_messages::mention_bindings_from_user_inputs;
 use self::user_messages::merge_user_messages;
 use self::user_messages::merge_user_messages_with_history_record;
+pub(crate) use self::user_messages::recalled_mentions;
 #[cfg(test)]
 use self::user_messages::remap_placeholders_for_message;
 use self::user_messages::user_message_display_for_history;
@@ -659,7 +662,7 @@ pub(crate) struct ChatWidget {
     suppress_image_paste_until: Instant,
     copy_last_response_binding: Vec<KeyBinding>,
     running_commands: HashMap<String, RunningCommand>,
-    collab_agent_metadata: HashMap<ThreadId, AgentMetadata>,
+    pub(crate) collab_agent_metadata: Arc<HashMap<ThreadId, AgentMetadata>>,
     pending_collab_spawn_requests: HashMap<String, multi_agents::SpawnRequestSummary>,
     suppressed_exec_calls: HashSet<String>,
     skills_all: Vec<SkillMetadata>,
@@ -682,6 +685,8 @@ pub(crate) struct ChatWidget {
     mcp_startup_last_diagnostics: HashMap<(String, Option<String>), McpStartupStatus>,
     connectors: ConnectorsState,
     ide_context: IdeContextState,
+    /// Plugin requests share the account boundary across thread binding and cwd changes.
+    pub(crate) plugin_account_generation: ConnectorScopeGeneration,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
     plugin_remote_sections_loading: bool,
@@ -1001,13 +1006,13 @@ impl ChatWidget {
         agent_nickname: Option<String>,
         agent_role: Option<String>,
     ) {
-        self.collab_agent_metadata.insert(
-            thread_id,
-            AgentMetadata {
-                agent_nickname,
-                agent_role,
-            },
-        );
+        let metadata = AgentMetadata {
+            agent_nickname,
+            agent_role,
+        };
+        if self.collab_agent_metadata.get(&thread_id) != Some(&metadata) {
+            Arc::make_mut(&mut self.collab_agent_metadata).insert(thread_id, metadata);
+        }
     }
 
     /// Returns the cached metadata for a thread, defaulting to empty if none has been registered.
@@ -1283,7 +1288,7 @@ impl ChatWidget {
         }
     }
 
-    pub(crate) fn has_completed_tool_activity(&self) -> bool {
+    fn has_completed_tool_activity(&self) -> bool {
         self.transcript.active_cell.as_ref().is_some_and(|cell| {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
@@ -1423,13 +1428,14 @@ impl ChatWidget {
             if self.review.is_review_mode {
                 return;
             }
+            let (mention_bindings, text_elements) = recalled_mentions(items);
             self.bottom_pane
                 .record_replayed_user_message_history(HistoryEntry {
                     text: display.message.clone(),
-                    text_elements: display.text_elements.clone(),
+                    text_elements,
                     local_image_paths: display.local_images.clone(),
                     remote_image_urls: display.remote_image_urls.clone(),
-                    mention_bindings: mention_bindings_from_user_inputs(items, &display.message),
+                    mention_bindings,
                     pending_pastes: Vec::new(),
                 });
             self.on_user_message_display(display);
@@ -2026,6 +2032,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn refresh_plugin_mentions(&mut self) {
+        self.bottom_pane.set_cloud_plugin_refresh(
+            self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                && self.config.features.enabled(Feature::Plugins),
+        );
         if !self.config.features.enabled(Feature::Plugins) {
             self.bottom_pane.set_plugin_mentions(/*plugins*/ None);
             return;
@@ -2036,8 +2046,27 @@ impl ChatWidget {
 
     pub(crate) fn on_plugin_mentions_loaded(
         &mut self,
-        plugins: Option<Vec<PluginCapabilitySummary>>,
+        result: color_eyre::Result<Option<Vec<PluginCapabilitySummary>>>,
     ) {
+        let plugins = match result {
+            Ok(plugins) => plugins,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "plugin/installed failed while refreshing plugin mention candidates"
+                );
+                if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+                    || !matches!(
+                        error.downcast_ref::<TypedRequestError>(),
+                        Some(TypedRequestError::Transport { source, .. })
+                            if matches!(source.get_ref(), Some(cause) if cause.is::<CloudRecoverySignInChanged>())
+                    )
+                {
+                    return;
+                }
+                None
+            }
+        };
         if self.bottom_pane.plugins() == plugins.as_ref() {
             return;
         }
@@ -2165,12 +2194,6 @@ impl ChatWidget {
     /// runtime overrides applied via TUI, e.g., model or approval policy).
     pub(crate) fn config_ref(&self) -> &Config {
         &self.config
-    }
-
-    pub(crate) fn new_status_indicator(
-        &self,
-    ) -> crate::status_indicator_widget::StatusIndicatorWidget {
-        self.bottom_pane.new_status_indicator()
     }
 
     #[cfg(test)]
