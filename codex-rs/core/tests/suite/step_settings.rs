@@ -2583,6 +2583,77 @@ async fn persistent_instructions_follow_mid_turn_model_changes() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_deadline_returns_to_the_turn_start_for_a_fixed_budget_model() -> Result<()> {
+    use codex_protocol::openai_models::PersistentTurnBudget;
+
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let responses = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_function_call_with_namespace(
+                    "wait",
+                    "clock",
+                    "sleep",
+                    r#"{"duration_ms":3600000}"#,
+                ),
+                ev_completed("resp-1"),
+            ]),
+            paused_response("resp-2", "switch-after-renewal"),
+            sse_completed("resp-3"),
+        ],
+    )
+    .await;
+    let test = super::current_time_reminder::with_sleep_clock(direct_tool_settings_test())
+        .with_config(|config| {
+            config.model_reasoning_effort = Some(ReasoningEffort::Persistent);
+            for model in &mut config.model_catalog.as_mut().expect("test models").models {
+                model
+                    .supported_reasoning_levels
+                    .push(ReasoningEffortPreset {
+                        effort: ReasoningEffort::Persistent,
+                        description: ReasoningEffort::Persistent.to_string(),
+                    });
+                let messages = model.model_messages.get_or_insert_default();
+                messages.persistent_turn_budget = Some(PersistentTurnBudget {
+                    instructions: "Check the report.".into(),
+                    deadline_template: "Finish by {{ deadline }}.".into(),
+                    budget_seconds: 86_400,
+                    refresh_interval_seconds: (model.slug == MODEL_A).then_some(3600),
+                });
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let paused = start_paused_turn(&test.codex).await?;
+    apply_turn_settings(
+        &test.codex,
+        &paused.turn_id,
+        TurnSettingsUpdate {
+            model: Some(MODEL_B.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    answer_paused_turn(&test.codex, &paused).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert_eq!(
+        super::current_time_reminder::persistent_deadlines(&responses.requests()[2]),
+        [
+            "2026-06-18 17:34:15",
+            "2026-06-18 18:34:15",
+            "2026-06-18 17:34:15"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_settings_rejection_preserves_independent_future_settings() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -3225,8 +3296,12 @@ async fn captured_step_controls_mcp_resource_output() -> Result<()> {
     let test = direct_tool_settings_test()
         .with_config(move |config| {
             for model in &mut config.model_catalog.as_mut().expect("models").models {
+                model.supports_search_tool = false;
                 model.truncation_policy =
                     TruncationPolicyConfig::bytes(if model.slug == MODEL_B { 80 } else { 8_000 });
+                model
+                    .experimental_supported_tools
+                    .push("deferred_mcp_resource_tools".to_string());
                 model
                     .model_messages
                     .as_mut()
@@ -3278,13 +3353,10 @@ async fn captured_step_controls_mcp_resource_output() -> Result<()> {
             .iter()
             .map(|request| {
                 let body = request.body_json();
-                let tool = body["tools"]
-                    .as_array()
-                    .expect("request tools")
-                    .iter()
-                    .find(|tool| tool["name"] == "read_mcp_resource")
+                let tool = request
+                    .tool_by_name("mcp_utils", "read_mcp_resource")
                     .expect("resource tool");
-                (body["model"].clone(), tool.clone())
+                (body["model"].clone(), tool)
             })
             .collect::<Vec<_>>(),
         [MODEL_A, MODEL_B, MODEL_B]

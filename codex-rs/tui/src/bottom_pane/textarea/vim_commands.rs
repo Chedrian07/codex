@@ -78,6 +78,7 @@ pub(super) enum VimAction {
     Change(VimEditTarget),
     Replace(char),
     PasteAfter,
+    PasteBefore,
     Yank(std::sync::Arc<super::register::RegisterSnapshot>),
     DeleteBackward,
     DeleteForward,
@@ -473,6 +474,51 @@ impl TextArea {
                 self.replace_range(start..end, &ch.to_string());
                 self.set_cursor(start + usize::from(ch == '\n'));
             }
+            VimAction::PasteBefore => {
+                if self.kill_buffer.is_empty() {
+                    return false;
+                }
+                let linewise = self.kill_buffer_kind == super::KillBufferKind::Linewise;
+                let start = if linewise {
+                    self.beginning_of_current_line()
+                } else {
+                    self.cursor_pos
+                };
+                if linewise && self.text.is_empty() {
+                    self.paste_line_after_current_line();
+                } else {
+                    let mut text = self.kill_buffer.clone();
+                    if linewise && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    self.insert_str_at_with_prefix_policy(
+                        start, &text, /*recognize_prefix*/ false,
+                    );
+                    if let Some(slash) = self.kill_buffer_literal_slash
+                        && (self.literal_slash.is_none() || self.text[..start].trim().is_empty())
+                    {
+                        self.literal_slash = Some(start + slash);
+                    }
+                    super::register::paste(self, start);
+                }
+                if linewise {
+                    self.set_cursor(start);
+                    let first_non_blank = self.first_non_blank_of_current_line();
+                    let end = self.end_of_current_line();
+                    self.set_cursor(if first_non_blank == end && end > start {
+                        self.prev_atomic_boundary(end)
+                    } else {
+                        first_non_blank
+                    });
+                } else {
+                    self.set_cursor(if self.kill_buffer.contains('\n') {
+                        start
+                    } else {
+                        self.prev_atomic_boundary(self.cursor_pos)
+                    });
+                }
+                return self.text.len() != prior_len;
+            }
             VimAction::PasteAfter => {
                 self.paste_after_cursor();
                 return self.text.len() != prior_len;
@@ -502,18 +548,18 @@ impl TextArea {
     }
 
     pub(super) fn handle_vim_extra_command(&mut self, event: KeyEvent) -> bool {
-        if self.vim_normal_keymap.enter_replace_mode.is_pressed(event) {
+        if self.keymap.vim_normal.enter_replace_mode.is_pressed(event) {
             self.start_vim_edit(VimAction::EnterReplaceMode);
             return true;
         }
 
-        if self.vim_normal_keymap.replace_char.is_pressed(event)
+        if self.keymap.vim_normal.replace_char.is_pressed(event)
             && self.cursor_pos < self.end_of_current_line()
         {
             self.vim_pending = VimPending::Replace;
             return true;
         }
-        if self.vim_normal_keymap.repeat_last_change.is_pressed(event) {
+        if self.keymap.vim_normal.repeat_last_change.is_pressed(event) {
             if let Some(edits) = self.begin_vim_repeat() {
                 for edit in edits {
                     if !self.apply_vim_edit(&edit) {
@@ -524,17 +570,17 @@ impl TextArea {
             }
             return true;
         }
-        if self.vim_normal_keymap.find_forward.is_pressed(event) {
+        if self.keymap.vim_normal.find_forward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::Forward, /*operator*/ None);
-        } else if self.vim_normal_keymap.find_backward.is_pressed(event) {
+        } else if self.keymap.vim_normal.find_backward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::Backward, /*operator*/ None);
-        } else if self.vim_normal_keymap.till_forward.is_pressed(event) {
+        } else if self.keymap.vim_normal.till_forward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::TillForward, /*operator*/ None);
-        } else if self.vim_normal_keymap.till_backward.is_pressed(event) {
+        } else if self.keymap.vim_normal.till_backward.is_pressed(event) {
             self.start_vim_find(VimFindMotion::TillBackward, /*operator*/ None);
-        } else if self.vim_normal_keymap.jump_top.is_pressed(event) {
+        } else if self.keymap.vim_normal.jump_top.is_pressed(event) {
             self.jump_to_vim_buffer_line(/*last*/ false, /*operator*/ None);
-        } else if self.vim_normal_keymap.jump_bottom.is_pressed(event) {
+        } else if self.keymap.vim_normal.jump_bottom.is_pressed(event) {
             self.jump_to_vim_buffer_line(/*last*/ true, /*operator*/ None);
         } else {
             return false;
@@ -548,37 +594,43 @@ impl TextArea {
         event: KeyEvent,
     ) -> bool {
         if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_find_forward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::Forward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_find_backward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::Backward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_till_forward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::TillForward, Some(operator));
         } else if self
-            .vim_operator_keymap
+            .keymap
+            .vim_operator
             .motion_till_backward
             .is_pressed(event)
         {
             self.start_vim_find(VimFindMotion::TillBackward, Some(operator));
-        } else if self.vim_operator_keymap.motion_jump_top.is_pressed(event)
+        } else if self.keymap.vim_operator.motion_jump_top.is_pressed(event)
             || self
-                .vim_operator_keymap
+                .keymap
+                .vim_operator
                 .motion_jump_bottom
                 .is_pressed(event)
         {
             let last = self
-                .vim_operator_keymap
+                .keymap
+                .vim_operator
                 .motion_jump_bottom
                 .is_pressed(event);
             match operator {
@@ -710,6 +762,9 @@ impl TextArea {
             } else {
                 0..current.end
             };
+            let append_final_empty = (last || self.cursor_pos == self.text.len())
+                && !range.is_empty()
+                && self.text[range.clone()].ends_with('\n');
             match operator {
                 VimOperator::Delete => self.kill_line_range(range),
                 VimOperator::Yank => self.yank_line_range(range),
@@ -717,6 +772,9 @@ impl TextArea {
                     self.kill_line_range(range);
                     self.vim_mode = VimMode::Insert;
                 }
+            }
+            if append_final_empty {
+                self.kill_buffer.push('\n');
             }
             return;
         }

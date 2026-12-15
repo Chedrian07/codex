@@ -2795,6 +2795,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     owner_provided: bool,
 ) -> Result<()> {
     const WAIT_CALL_ID: &str = "wait-ready-before-selection";
+    const COMMAND_ID: &str = "ready-command";
 
     let rendezvous = TcpListener::bind("127.0.0.1:0").await?;
     let rendezvous_url = format!("ws://{}", rendezvous.local_addr()?);
@@ -2823,7 +2824,11 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
 
     let runtime_paths = ExecServerRuntimeOptions::new(
         core_test_support::exec_server_helper_exe()?,
-        /*codex_linux_sandbox_exe*/ None,
+        #[cfg(target_os = "linux")]
+        Some(core_test_support::find_codex_linux_sandbox_exe()?),
+        #[cfg(not(target_os = "linux"))]
+        /*codex_linux_sandbox_exe*/
+        None,
     )?;
     let remote_config = RemoteEnvironmentConfig::new(
         registry.uri(),
@@ -2870,6 +2875,15 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
                 ev_completed("ready-first-wait"),
             ]),
             sse(vec![
+                ev_response_created("ready-first-exec"),
+                ev_function_call(
+                    COMMAND_ID,
+                    "exec_command",
+                    r#"{"cmd":"echo ready","login":false}"#,
+                ),
+                ev_completed("ready-first-exec"),
+            ]),
+            sse(vec![
                 ev_response_created("ready-first-done"),
                 ev_assistant_message("ready-first-message", "done"),
                 ev_completed("ready-first-done"),
@@ -2888,6 +2902,12 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
+            // The in-process executor inherits the test runner's Seatbelt sandbox.
+            #[cfg(target_os = "macos")]
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::Disabled)
+                .expect("avoid nesting Seatbelt in the test executor");
         });
     let test = builder.build(&server).await?;
     let refreshed_root = SelectedCapabilityRoot {
@@ -2998,10 +3018,44 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
             text_elements: Vec::new(),
         }]))
         .await?;
-    wait_for_event(&resumed.thread, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    let mut turn_done = false;
+    let mut command_done = false;
+    while !turn_done || !command_done {
+        match wait_for_event(&resumed.thread, |_| true).await {
+            // Windows can require approval even for echo in a read-only workspace.
+            EventMsg::ExecApprovalRequest(request) => {
+                assert_eq!(request.call_id, COMMAND_ID);
+                resumed
+                    .thread
+                    .submit(Op::ExecApproval {
+                        id: request.effective_approval_id(),
+                        turn_id: Some(request.turn_id),
+                        decision: ReviewDecision::Approved,
+                    })
+                    .await?;
+            }
+            EventMsg::ItemCompleted(completed) => {
+                let codex_protocol::items::TurnItem::CommandExecution(command) = completed.item
+                else {
+                    continue;
+                };
+                assert_eq!(command.id, COMMAND_ID);
+                assert_eq!(
+                    command.exit_code,
+                    Some(0),
+                    "{:?}",
+                    command.aggregated_output
+                );
+                assert_eq!(
+                    command.executor_environment_id.as_deref(),
+                    Some(REMOTE_ENVIRONMENT_ID)
+                );
+                command_done = true;
+            }
+            EventMsg::TurnComplete(_) => turn_done = true,
+            _ => {}
+        }
+    }
 
     assert_eq!(
         resumed.thread.environment_selections().await,
@@ -3016,7 +3070,7 @@ async fn ready_before_selection_resolves_resumed_thread_capability_root_after_wa
     );
 
     let requests = response_mock.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
     // Provisioning was reported ready before selection, but selection materialization remains
     // nonblocking while the transport starts.
@@ -3105,13 +3159,11 @@ async fn deferred_executor_stays_pending_after_materialization() -> Result<()> {
         ],
     )
     .await;
-    let mut builder = test_codex_with_wait_for_environment().with_config(|config| {
-        config.features.enable(Feature::DeferredExecutor).unwrap();
-        config
-            .features
-            .enable(Feature::DeferEnvironmentContext)
-            .unwrap();
-    });
+    let mut builder = test_codex_with_wait_for_environment()
+        .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
+        .with_config(|config| {
+            config.features.enable(Feature::DeferredExecutor).unwrap();
+        });
     let test = expect_startup(builder.build(&server)).await;
     let environment_manager = test.thread_manager.environment_manager();
     let provider = Arc::new(FailingNoiseConnectProvider::default());
@@ -3688,8 +3740,8 @@ async fn stall_agents_md_and_skills(listener: TcpListener, delay: Duration) {
     .await;
 }
 
-#[test_case(11, "looking for project instructions"; "discovery stalls")]
-#[test_case(6, "AGENTS.md`"; "discovery and read share the deadline")]
+#[test_case(301, "looking for project instructions"; "discovery stalls")]
+#[test_case(151, "AGENTS.md`"; "discovery and read share the deadline")]
 #[tokio::test]
 async fn thread_start_times_out_loading_agents_md(delay_secs: u64, expected: &str) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -3705,7 +3757,7 @@ async fn thread_start_times_out_loading_agents_md(delay_secs: u64, expected: &st
         _ = executor => panic!("executor stopped during startup"),
     };
     let message = err.to_string();
-    assert!(message.contains("Timed out after 10s"), "{message}");
+    assert!(message.contains("Timed out after 300s"), "{message}");
     assert!(message.contains(expected), "{message}");
     Ok(())
 }
@@ -3741,19 +3793,19 @@ async fn turn_times_out_loading_agents_md_when_executor_becomes_ready() -> Resul
         .await?;
     wait_for_response_request_count(&response, /*expected_count*/ 1).await;
 
-    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(6));
-    // Discovery and reading advance the clock by 12s, past the default 10s event wait.
+    let executor = stall_agents_md_and_skills(listener, Duration::from_secs(151));
+    // Allow for both 151s advances of the mock clock.
     let completion = wait_for_event_with_timeout(
         &test.codex,
         |event| matches!(event, EventMsg::TurnComplete(_)),
-        Duration::from_secs(30),
+        Duration::from_secs(330),
     );
     let error = tokio::select! {
         EventMsg::TurnComplete(turn) = completion => turn.error.context("turn must fail")?,
         _ = executor => panic!("executor stopped during turn"),
     };
     assert!(
-        error.message.contains("Timed out after 10s reading"),
+        error.message.contains("Timed out after 300s reading"),
         "{error:?}"
     );
     assert_eq!(response.requests().len(), 1);

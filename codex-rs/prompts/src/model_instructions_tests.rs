@@ -25,6 +25,9 @@ fn test_model(model_messages: Option<ModelMessages>) -> ModelInfo {
         availability_nux: None,
         upgrade: None,
         model_messages,
+        skill_catalog_layout: None,
+        defer_skill_tools: None,
+        short_skill_tool_descriptions: None,
         include_skills_usage_instructions: false,
         include_plugin_usage_instructions: false,
         include_apps_usage_instructions: false,
@@ -45,6 +48,7 @@ fn test_model(model_messages: Option<ModelMessages>) -> ModelInfo {
         input_modalities: vec![],
         supports_search_tool: false,
         deferred_message_user_tools: false,
+        defer_environment_context: false,
         supports_experimental_context: false,
         use_responses_lite: false,
         supports_reasoning_effort_updates: false,
@@ -59,6 +63,7 @@ fn test_model(model_messages: Option<ModelMessages>) -> ModelInfo {
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        pathless_host_skills: None,
     }
 }
 

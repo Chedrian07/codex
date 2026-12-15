@@ -48,7 +48,11 @@ async fn pin_action_updates_shared_section_state() -> Result<()> {
         Box::pin(app.handle_event(
             &mut tui,
             &mut app_server,
-            AppEvent::ToggleAgentsOverviewPin { thread_id, pinned },
+            AppEvent::ToggleAgentsOverviewPin {
+                thread_id,
+                pinned,
+                target: PinTarget::Shared,
+            },
         ))
         .await?;
         let (pending, _) = app
@@ -145,7 +149,7 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
         ),
     ]);
     app.threads.overview.threads = threads.clone();
-    app.primary_thread_id = Some(child);
+    app.bind_task_root(child);
     app.bind_thread_view(Some(child));
     app.configure_test_thread(child);
     app.chat_widget
@@ -200,7 +204,7 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
     assert_eq!(app.threads.overview.threads, expected);
     assert_eq!(
         (
-            app.primary_thread_id,
+            app.root_thread_id(),
             app.current_displayed_thread_id(),
             app.chat_widget.thread_id()
         ),
@@ -223,7 +227,7 @@ async fn pin_completion_cancels_the_originating_backends_stale_refresh() -> Resu
     app.backend_registry.observe(backend_id, thread_id);
     app.agents_overview
         .pins_by_backend
-        .insert(backend_id, Some(Vec::new()));
+        .insert(backend_id, OverviewPins::shared(Vec::new()));
     let pin_request = Uuid::new_v4();
     app.agents_overview.pending_pin_change = Some((pin_request, backend_id));
     let stale_refresh = Uuid::new_v4();
@@ -238,15 +242,15 @@ async fn pin_completion_cancels_the_originating_backends_stale_refresh() -> Resu
             request_id: pin_request,
             thread_id,
             pinned: true,
-            result: Ok(()),
+            result: Ok(PinTarget::Shared),
         },
     ))
     .await?;
 
     assert_eq!(app.agents_overview.active_refresh, None);
     assert_eq!(
-        app.agents_overview.pins_by_backend[&backend_id],
-        Some(vec![thread_id])
+        app.agents_overview.pins_by_backend[&backend_id].shared,
+        SharedPins::Listed(vec![thread_id])
     );
     app_server.shutdown().await?;
     Ok(())
@@ -724,7 +728,7 @@ async fn hiding_tasks_keeps_selection_adjacent_in_display_order() -> Result<()> 
             thread
         })
         .collect::<Vec<_>>();
-    app.primary_thread_id = Some(ThreadId::from_u128(/*value*/ 1));
+    app.bind_task_root(ThreadId::from_u128(/*value*/ 1));
     app.threads.overview.threads = threads
         .iter()
         .map(|thread| {
@@ -957,7 +961,7 @@ async fn hidden_task_stays_hidden_through_activity_and_seed_until_explicit_resum
             .thread_ids(),
         Vec::<ThreadId>::new()
     );
-    assert_eq!(app.primary_thread_id, Some(id));
+    assert_eq!(app.root_thread_id(), Some(id));
     app.resume_target_session(
         &mut tui,
         &mut app_server,
@@ -1002,7 +1006,7 @@ async fn rejected_delete_preserves_a_live_attachment_and_draft() -> Result<()> {
     ))
     .await?;
     assert_eq!(
-        (app.primary_thread_id, app.chat_widget.thread_id()),
+        (app.root_thread_id(), app.chat_widget.thread_id()),
         (Some(id), Some(id))
     );
     assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
@@ -1158,7 +1162,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
             std::fs::create_dir_all(&blocked_archive)?;
             Box::pin(app.run_agents_overview_action(&mut tui, &mut app_server, id, action)).await?;
             assert_eq!(
-                (app.primary_thread_id, app.chat_widget.thread_id()),
+                (app.root_thread_id(), app.chat_widget.thread_id()),
                 (None, None)
             );
             assert_eq!(app.agents_overview.visible_thread_ids, vec![id]);
@@ -1240,7 +1244,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
             }),
         );
         assert_eq!(
-            (app.primary_thread_id, app.chat_widget.thread_id()),
+            (app.root_thread_id(), app.chat_widget.thread_id()),
             (Some(primary), Some(primary))
         );
         assert_eq!(app.agents_overview.visible_thread_ids, vec![id]);
@@ -1261,7 +1265,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
         ))
         .await?;
         assert_eq!(
-            (app.primary_thread_id, app.chat_widget.thread_id()),
+            (app.root_thread_id(), app.chat_widget.thread_id()),
             (Some(primary), Some(primary))
         );
         insta::assert_snapshot!(
@@ -1354,7 +1358,7 @@ async fn lifecycle_removes_background_and_current_tasks_without_losing_the_dashb
         assert_eq!(app.voice_owner_thread_id(), None);
         assert_eq!(
             (
-                app.primary_thread_id,
+                app.root_thread_id(),
                 app.current_displayed_thread_id(),
                 app.chat_widget.thread_id()
             ),

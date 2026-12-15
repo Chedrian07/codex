@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -27,11 +28,13 @@ use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
 use crate::context::world_state::PermissionsState;
 use crate::context::world_state::PersistentModeState;
+use crate::context::world_state::PersistentTurnBudgetState;
 use crate::context::world_state::PluginsInstructionsState;
 use crate::context::world_state::RealtimeState;
 use crate::context::world_state::ToolsState;
 use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
+use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::format_agent_paths;
 use crate::tools::handlers::list_agent_models::agent_model_listing;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
@@ -55,18 +58,37 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 
 impl Session {
+    pub(super) async fn record_submission_context(
+        &self,
+        turn_context: &TurnContext,
+        model_info: &ModelInfo,
+        section: Option<AdditionalContextState>,
+    ) {
+        let input = turn_context.extension_data.remove::<WorldState>();
+        if input.is_none() && section.is_none() {
+            return;
+        }
+        let mut input = input.map(WorldState::for_input).unwrap_or_default();
+        if let Some(section) = section {
+            input.add_section(section);
+        }
+        self.record_input_world_state(turn_context, model_info, input)
+            .await;
+    }
+
     pub(super) async fn record_input_world_state(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        section: AdditionalContextState,
+        input: WorldState,
     ) {
-        let (snapshot, updates, patch) = self
+        let (snapshot, mut updates, patch) = self
             .state
             .lock()
             .await
             .history
-            .render_input_world_state(section);
+            .render_input_world_state(&input);
+        input.resolve_host_roster(&mut updates).await;
         let items = crate::context_manager::updates::merge_world_state_updates(updates)
             .into_iter()
             .map(|item| {
@@ -115,7 +137,17 @@ impl Session {
         state.history.has_tool_declarations()
     }
 
-    #[tracing::instrument(name = "world_state.build", level = "info", skip_all)]
+    #[tracing::instrument(
+        name = "world_state.build",
+        level = "info",
+        skip_all,
+        fields(
+            thread_id = %self.thread_id,
+            turn_id = %step_context.turn.sub_id,
+            preparation_id = step_context.extension_data.get::<super::PreparationId>()
+                .map(|id| tracing::field::display(id.0))
+        )
+    )]
     pub(crate) async fn build_world_state_for_step(
         &self,
         step_context: &StepContext,
@@ -250,7 +282,11 @@ impl Session {
                 model_messages.incremental_tools(),
                 definitions,
                 Some(Arc::clone(&extension_metrics)),
-            )?;
+            )?
+            .with_tool_router(
+                Arc::clone(&step_context.tool_router),
+                turn_context.code_mode_available,
+            );
             if let Some(entries) = step_context.tool_router.exec_definitions() {
                 top_level = top_level.with_incremental_exec_tools(Some(entries));
             }
@@ -425,11 +461,7 @@ impl Session {
         }
         if turn_context.config.include_environment_context {
             world_state.host_roster_reader = self.host_roster_reader(turn_context).cloned();
-            let mode = if turn_context
-                .config
-                .features
-                .enabled(Feature::DeferEnvironmentContext)
-            {
+            let mode = if step_context.settings.model_info.defer_environment_context {
                 EnvironmentContextMode::Roster
             } else {
                 EnvironmentContextMode::Inline
@@ -475,19 +507,23 @@ impl Session {
                     .features
                     .enabled(Feature::DeferredExecutor),
         ));
-        let apps_available =
-            if turn_context.config.include_apps_instructions && turn_context.apps_enabled() {
-                AppToolPolicyEvaluator::new(&turn_context.config.config_layer_stack)
-                    .apply_app_enabled_state(connectors::accessible_connectors_from_mcp_tools(
-                        step_context.mcp.tools(),
-                    ))
-                    .into_iter()
-                    .any(|connector| connector.is_accessible && connector.is_enabled)
-            } else {
-                false
+        // Guidance only needs one enabled app. Avoid constructing and sorting the
+        // full display catalog on every sampling step.
+        let apps_usage_instructions_available = model_info.include_apps_usage_instructions
+            && turn_context.config.include_apps_instructions
+            && turn_context.apps_enabled()
+            && {
+                // Skip merging config layers when no Apps tool has a connector ID.
+                let policy = LazyCell::new(|| {
+                    AppToolPolicyEvaluator::new(&turn_context.config.config_layer_stack)
+                });
+                step_context
+                    .mcp
+                    .tools()
+                    .iter()
+                    .filter_map(connectors::accessible_connector_id)
+                    .any(|id| policy.app_enabled(id))
             };
-        let apps_usage_instructions_available =
-            apps_available && model_info.include_apps_usage_instructions;
         let apps_messages = if turn_context
             .config
             .features
@@ -636,6 +672,23 @@ impl Session {
                     .additional_developer_instructions
                     .as_ref(),
             ));
+        }
+        // A child can see the root's budget through forked history.
+        if !turn_context.root_capabilities_restricted {
+            if let Some(budget) = step_context.persistent_turn_budget()
+                && let Some(deadline) = self.persistent_deadline(turn_context, budget).await?
+            {
+                world_state.add_section(PersistentTurnBudgetState::new(
+                    &turn_context.sub_id,
+                    budget,
+                    &deadline,
+                ));
+            } else if previous_world_state
+                .as_ref()
+                .is_some_and(|previous| previous.state.contains_key(PersistentTurnBudgetState::ID))
+            {
+                world_state.add_section(PersistentTurnBudgetState::default());
+            }
         }
         Ok(world_state)
     }
