@@ -309,6 +309,9 @@ struct DebugModelsCommand {
 
 #[derive(Debug, Parser)]
 struct ReviewCommand {
+    #[clap(flatten)]
+    conversation: codex_exec::ConversationOptions,
+
     /// Error out when config.toml contains fields that are not recognized by this version of Codex.
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
@@ -1316,6 +1319,7 @@ async fn dispatch_cli(
             }
         }
         Some(Subcommand::Review(ReviewCommand {
+            conversation,
             strict_config,
             trust,
             args: review_args,
@@ -1330,6 +1334,7 @@ async fn dispatch_cli(
                 .shared
                 .inherit_exec_root_options(&interactive.shared);
             exec_cli.command = Some(ExecCommand::Review(review_args));
+            exec_cli.conversation = conversation;
             exec_cli.trust = trust;
             exec_cli.strict_config = strict_config || root_strict_config;
             prepend_config_flags(
@@ -1408,6 +1413,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 subcommand.as_ref(),
             )?;
+            let loader_overrides = LoaderOverrides::default();
             if startup_config.print_startup_config || startup_config.startup_oauth {
                 anyhow::ensure!(
                     subcommand.is_none(),
@@ -1416,7 +1422,7 @@ async fn dispatch_cli(
                 codex_app_server::print_startup_config(
                     arg0_paths,
                     server_validation.map(|()| root_config_overrides),
-                    LoaderOverrides::default(),
+                    loader_overrides,
                     strict_config,
                     startup_config,
                 )
@@ -1464,7 +1470,7 @@ async fn dispatch_cli(
                     let exit = codex_app_server::run_main_with_transport_options(
                         arg0_paths.clone(),
                         root_config_overrides,
-                        LoaderOverrides::default(),
+                        loader_overrides,
                         strict_config,
                         analytics_default_enabled,
                         transport,
@@ -2058,7 +2064,11 @@ async fn dispatch_cli(
                 let mut rows = Vec::with_capacity(FEATURES.len());
                 let mut name_width = 0;
                 let mut stage_width = 0;
+                let policy = config.features.feature_policy();
                 for def in FEATURES {
+                    if !policy.allows_audience(def.audience) {
+                        continue;
+                    }
                     let name = def.key;
                     let stage = stage_str(def.stage);
                     let enabled = config.features.enabled(def.id);
@@ -2126,6 +2136,11 @@ fn profile_v2_for_subcommand<'a>(
 
 async fn enable_feature_in_config(feature: &str) -> anyhow::Result<()> {
     FeatureToggles::validate_feature(feature)?;
+    if let Some(id) = codex_features::feature_for_key(feature)
+        && !codex_features::FeaturePolicy::default().allows(id)
+    {
+        anyhow::bail!("Cannot enable `features.{feature}` under the current feature policy.");
+    }
     let codex_home = find_codex_home()?;
     ConfigEditsBuilder::new(&codex_home)
         .set_feature_enabled(feature, /*enabled*/ true)
