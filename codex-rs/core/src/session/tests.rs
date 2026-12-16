@@ -308,6 +308,7 @@ impl StepContext {
             sampled_through_sequence: None,
             native_realtime_origin: Default::default(),
             worker_self_stop: None,
+            source_response_id: Default::default(),
             turn_cancellation: tokio_util::sync::CancellationToken::new(),
             preempt: turn
                 .config
@@ -1546,12 +1547,6 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
                 tty: false,
                 proposed_execpolicy_amendment: None,
             })
-        }
-    }
-
-    impl crate::tools::sandboxing::Sandboxable for ProbeToolRuntime {
-        fn sandbox_preference(&self) -> codex_sandboxing::SandboxablePreference {
-            codex_sandboxing::SandboxablePreference::Auto
         }
     }
 
@@ -13347,7 +13342,7 @@ async fn fatal_tool_error_stops_turn_and_reports_error() {
     };
 
     let call = router
-        .build_tool_call(item.clone())
+        .build_tool_call(&item)
         .expect("build tool call")
         .expect("tool call present");
     let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));

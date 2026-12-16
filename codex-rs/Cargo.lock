@@ -2527,7 +2527,6 @@ dependencies = [
  "codex-exec-server",
  "codex-install-context",
  "codex-linux-sandbox",
- "codex-process-hardening",
  "codex-sandboxing",
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
@@ -2712,6 +2711,7 @@ dependencies = [
  "codex-model-provider",
  "codex-models-manager",
  "codex-multi-env-copy-file",
+ "codex-network-proxy",
  "codex-plugin",
  "codex-protocol",
  "codex-responses-api-proxy",
@@ -2767,6 +2767,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "url",
+ "uuid",
  "vt100",
  "which 8.0.0",
  "windows-sys 0.61.2",
@@ -11213,8 +11214,8 @@ dependencies = [
 
 [[package]]
 name = "mxc-sdk"
-version = "1.1.0"
-source = "git+https://github.com/microsoft/mxc?rev=c66201839d63cae2239db5e92f1f1d6076cf5181#c66201839d63cae2239db5e92f1f1d6076cf5181"
+version = "1.2.0"
+source = "git+https://github.com/microsoft/mxc?rev=d666552e8d88074f337ac522973341221f5f15cb#d666552e8d88074f337ac522973341221f5f15cb"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

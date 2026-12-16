@@ -9179,7 +9179,6 @@ async fn make_test_app() -> Box<App> {
         runtime_working_directory_override: None,
         local_settings: crate::test_support::client_settings(&config),
         config,
-        state_db: None,
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),
         loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -9200,6 +9199,7 @@ async fn make_test_app() -> Box<App> {
         status_line_invalid_items_warned: Arc::new(AtomicBool::new(false)),
         terminal_title_invalid_items_warned: Arc::new(AtomicBool::new(false)),
         feedback: codex_feedback::CodexFeedback::new(),
+        tui_log_dir: Default::default(),
         feedback_audience: FeedbackAudience::External,
         environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
         app_server_target: crate::AppServerTarget::Embedded,
@@ -9292,7 +9292,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             runtime_working_directory_override: None,
             local_settings: crate::test_support::client_settings(&config),
             config,
-            state_db: None,
             cli_kv_overrides: Vec::new(),
             harness_overrides: ConfigOverrides::default(),
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -9313,6 +9312,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             status_line_invalid_items_warned: Arc::new(AtomicBool::new(false)),
             terminal_title_invalid_items_warned: Arc::new(AtomicBool::new(false)),
             feedback: codex_feedback::CodexFeedback::new(),
+            tui_log_dir: Default::default(),
             feedback_audience: FeedbackAudience::External,
             environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
             app_server_target: crate::AppServerTarget::Embedded,
@@ -10524,6 +10524,9 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
     for (include_logs, staging_fails) in [(true, false), (false, false), (true, true)] {
         let home = tempdir()?;
         let tmp = home.path().join("tmp");
+        let dir = home.path().join("tui");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join(format!("{}.1.log", Uuid::new_v4())), "prior run")?;
         if staging_fails {
             std::fs::write(&tmp, "not a directory")?;
         }
@@ -10545,11 +10548,13 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             )),
             params,
             app.feedback.clone(),
+            Arc::new(home.path().to_owned().into()),
             crate::app_event::FeedbackDestination::OpenAi,
         )
         .await
         .unwrap_err();
         assert!(format!("{error:#}").contains("invalid thread id"));
+        let writes = session_lifecycle_requests::recorded_params(&requests, "fs/writeFile");
         let recorded = std::mem::take(&mut *requests.lock().unwrap());
         let upload = recorded
             .iter()
@@ -10557,20 +10562,16 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             .unwrap();
         let upload: FeedbackUploadParams = serde_json::from_value(upload.params.clone().unwrap())?;
         if include_logs && !staging_fails {
-            let write = recorded
-                .iter()
-                .find(|r| r.method == "fs/writeFile")
-                .unwrap();
-            let write = write.params.as_ref().unwrap();
-            assert_eq!(
-                STANDARD.decode(write["dataBase64"].as_str().unwrap())?,
-                expected_logs.as_bytes()
-            );
+            let data = |i: usize| STANDARD.decode(writes[i]["dataBase64"].as_str().unwrap());
+            assert_eq!(data(0)?, expected_logs.as_bytes());
+            assert!(data(1)?.ends_with(b"prior run"));
+            let path = writes[0]["path"].as_str().unwrap();
             assert_eq!(
                 upload.extra_log_files,
                 Some(vec![
                     PathBuf::from("existing-rollout.jsonl"),
-                    PathBuf::from(write["path"].as_str().unwrap())
+                    path.into(),
+                    PathBuf::from(path).with_file_name("tui-logs.txt"),
                 ])
             );
             assert_eq!(std::fs::read_dir(&tmp)?.count(), 0);
@@ -10602,12 +10603,8 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
     )
     .await;
 
-    let cell = match app_event_rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        other => panic!("expected feedback error history cell, saw {other:?}"),
-    };
     assert_eq!(
-        lines_to_single_string(&cell.display_lines(/*width*/ 120)),
+        next_history_message(&mut app_event_rx),
         "■ Failed to upload feedback: boom"
     );
     Ok(())
@@ -10652,6 +10649,7 @@ async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads()
             )),
             params,
             app.feedback.clone(),
+            Arc::new(directory.to_owned().into()),
             FeedbackDestination::LocalZip,
         )
     };
@@ -11220,7 +11218,6 @@ async fn in_app_resume_session_cwd_without_metadata_is_non_fatal() -> Result<()>
         app.config.codex_home.join("config.toml"),
         "[tui]\nresume_cwd = \"session\"\n",
     )?;
-    app.state_db = None;
     let active_thread_id = app.chat_widget.thread_id();
     app.chat_widget.insert_str("keep this draft");
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -11514,7 +11511,6 @@ async fn in_app_resume_uses_configured_or_explicit_cwd() -> Result<()> {
                     &crate::AppServerTarget::Embedded,
                     Vec::new(),
                     LoaderOverrides::without_managed_config_for_tests(),
-                    /*state_db*/ None,
                     Arc::clone(&environment_manager),
                 )
                 .await?,
@@ -11682,23 +11678,18 @@ async fn remembered_current_cwd_stays_at_launch_across_in_app_resumes() -> Resul
             history_mode: None,
         });
     }
-    let state_db =
-        crate::init_state_db_for_app_server_target(&config, &crate::AppServerTarget::Embedded)
-            .await?;
     let mut app_server = Box::pin(crate::start_app_server_for_picker(
         backend_id,
         &config,
         &crate::AppServerTarget::Embedded,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        state_db.clone(),
         Arc::new(EnvironmentManager::default_for_tests()),
     ))
     .await?;
     let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
     app.config = config;
     app.launch_cwd = launch_cwd.clone();
-    app.state_db = state_db;
     app.configure_test_session_quiet(test_thread_session(ThreadId::new(), active_cwd));
     let mut tui = crate::tui::test_support::make_test_tui()?;
 
