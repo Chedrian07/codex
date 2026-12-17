@@ -213,6 +213,7 @@ pub(crate) use feedback_view::feedback_classification;
 pub(crate) use feedback_view::feedback_consent_params;
 pub(crate) use feedback_view::feedback_selection_params;
 pub(crate) use feedback_view::feedback_success_cell;
+pub(crate) use skill_popup::CloudSkillList;
 pub(crate) use skills_toggle_view::SkillsToggleItem;
 pub(crate) use skills_toggle_view::SkillsToggleView;
 pub(crate) use status_line_setup::StatusLineItem;
@@ -325,7 +326,8 @@ pub(crate) struct BottomPane {
 
     /// Stack of views displayed instead of the composer (e.g. popups/modals).
     view_stack: Vec<Box<dyn BottomPaneView>>,
-    pub(crate) archive_prompt_needs_redraw: bool,
+    drawn_sign_in: Option<AppLinkElicitationTarget>,
+    prompt_needs_redraw: bool,
     pub(crate) key_chord_reset_requested: bool,
     pub(crate) key_chord_pending: bool,
     warnings_view: Option<warnings_view::WarningsView>,
@@ -433,7 +435,8 @@ impl BottomPane {
         Self {
             composer,
             view_stack: Vec::new(),
-            archive_prompt_needs_redraw: false,
+            drawn_sign_in: None,
+            prompt_needs_redraw: false,
             key_chord_reset_requested: false,
             key_chord_pending: false,
             warnings_view: None,
@@ -466,10 +469,7 @@ impl BottomPane {
         }
     }
 
-    pub(crate) fn set_cloud_account_skills(
-        &mut self,
-        skills: Vec<codex_core_plugins::remote::AccountSkill>,
-    ) {
+    pub(crate) fn set_cloud_account_skills(&mut self, skills: CloudSkillList) {
         self.composer.set_cloud_account_skills(skills);
         self.request_redraw();
     }
@@ -851,7 +851,7 @@ impl BottomPane {
         // reveal an armed archive choice when the new prompt closes.
         if self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID) {
             self.view_stack.pop();
-            self.archive_prompt_needs_redraw = true;
+            self.prompt_needs_redraw = true;
         }
         self.view_stack.push(view);
         self.schedule_active_view_frame();
@@ -862,8 +862,7 @@ impl BottomPane {
         if let Some(view) = self.view_stack.pop() {
             // Input can still target the last frame even if another prompt arrives
             // and resolves before the next draw.
-            self.archive_prompt_needs_redraw |=
-                view.view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+            self.prompt_needs_redraw |= view.view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
             match completion {
                 Some(ViewCompletion::Accepted) => {
                     while self
@@ -985,8 +984,7 @@ impl BottomPane {
             self.handle_draft_handoff_key(key, /*allow_submit*/ false);
             return InputResult::None;
         }
-        self.archive_prompt_needs_redraw |=
-            self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+        self.prompt_needs_redraw |= self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
         self.view_stack.clear();
         self.warnings_view = None;
         self.clear_delayed_prompts();
@@ -2091,8 +2089,16 @@ impl BottomPane {
         !self.view_stack.is_empty()
     }
 
+    pub(crate) fn begin_prompt_draw(&mut self) {
+        self.prompt_needs_redraw = false;
+        self.drawn_sign_in = self
+            .active_view()
+            .and_then(BottomPaneView::sign_in_target)
+            .cloned();
+    }
+
     pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
-        self.archive_prompt_needs_redraw
+        self.prompt_needs_redraw
             || self
                 .active_view()
                 .is_some_and(BottomPaneView::queued_prompt_needs_draw)
@@ -2515,6 +2521,9 @@ impl BottomPane {
             if !view.dismiss_app_server_request(request) {
                 continue;
             }
+            // The stack can change between frames. Only guard a link the user saw.
+            self.prompt_needs_redraw |= self.drawn_sign_in.is_some()
+                && view.sign_in_target() == self.drawn_sign_in.as_ref();
             view_changed = true;
             if view.is_complete() {
                 completed_indices.push(index);

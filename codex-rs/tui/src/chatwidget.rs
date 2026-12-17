@@ -542,6 +542,8 @@ pub(crate) type CloudIdleCheck = (
 
 pub(crate) enum PendingCloudStatus {
     AwaitingTurn,
+    /// An automatic history read failed. A manual reopen may need to check for a missed completion.
+    RecoveryFailed,
     CheckingIdle(String, tokio_util::task::AbortOnDropHandle<CloudIdleCheck>),
 }
 
@@ -708,7 +710,6 @@ pub(crate) struct ChatWidget {
     pub(crate) plugin_account_generation: ConnectorScopeGeneration,
     /// Overlapping catalog requests from other resident editors have independent lifetimes.
     pub(crate) pending_plugin_mentions_refresh: Option<uuid::Uuid>,
-    pub(crate) pending_cloud_skills_refresh: Option<uuid::Uuid>,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
     plugin_remote_sections_loading: bool,
@@ -1115,6 +1116,7 @@ impl ChatWidget {
         let request_thread_id = match request {
             ResolvedAppServerRequest::ExecApproval { thread_id, .. }
             | ResolvedAppServerRequest::FileChangeApproval { thread_id, .. }
+            | ResolvedAppServerRequest::AppSignIn { thread_id, .. }
             | ResolvedAppServerRequest::PermissionsApproval { thread_id, .. } => {
                 Some(thread_id.as_str())
             }
@@ -1501,6 +1503,8 @@ impl ChatWidget {
         // Servers may omit media from receipts, so prefer the submission identity.
         let already_rendered = client_id.is_some()
             && self.last_rendered_user_message_client_id.as_deref() == client_id;
+        let scope_to_turn = self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            && self.input_queue.has_unconfirmed_messages();
         let steers = &mut self.input_queue.pending_steers;
         let matching = match client_id {
             Some(id) => steers.iter().enumerate().position(|(index, pending)| {
@@ -1508,6 +1512,13 @@ impl ChatWidget {
                     && (pending.admitted_turn_id.is_some() || (index == 0 && !already_rendered))
             }),
             // Older app servers do not echo submission IDs.
+            None if scope_to_turn => {
+                let key = Self::pending_steer_compare_key_from_items(items);
+                let index = steers
+                    .iter()
+                    .position(|s| s.admitted_turn_id.as_deref() == Some(turn_id));
+                index.filter(|&i| !steers[i].needs_confirmation && steers[i].compare_key == key)
+            }
             None => steers.front().and_then(|pending| {
                 (pending.compare_key == Self::pending_steer_compare_key_from_items(items))
                     .then_some(0)
@@ -1537,6 +1548,9 @@ impl ChatWidget {
                 // Later receipts carry the wire media, which may differ from the local attachment.
                 self.last_rendered_user_message_display = Some(display);
                 self.last_rendered_user_message_client_id = Some(pending.client_id);
+            }
+            if pending.needs_confirmation {
+                self.maybe_send_next_queued_input();
             }
         } else if !already_rendered
             && !self.review.is_review_mode
@@ -1997,7 +2011,7 @@ impl ChatWidget {
 
     /// Keep stale input blocked while a pending terminal drain defers the frame.
     pub(crate) fn begin_prompt_draw(&mut self) {
-        self.bottom_pane.archive_prompt_needs_redraw = false;
+        self.bottom_pane.begin_prompt_draw();
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {
@@ -2043,7 +2057,6 @@ impl ChatWidget {
         }
         match &self.codex_op_target {
             CodexOpTarget::Direct(codex_op_tx) => {
-                crate::session_log::log_outbound_op(&op);
                 let is_review = op.is_review();
                 if let Err(e) = codex_op_tx.send(op) {
                     tracing::error!("failed to submit op: {e}");
@@ -2111,7 +2124,7 @@ impl ChatWidget {
         self.app_event_tx.send(AppEvent::RefreshPluginMentions);
     }
 
-    fn cloud_sign_in_changed(error: &color_eyre::Report) -> bool {
+    pub(crate) fn cloud_sign_in_changed(error: &color_eyre::Report) -> bool {
         matches!(
             error.downcast_ref::<TypedRequestError>(),
             Some(TypedRequestError::Transport { source, .. })
