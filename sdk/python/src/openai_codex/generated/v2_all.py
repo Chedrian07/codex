@@ -3095,6 +3095,26 @@ class MergeStrategy(Enum):
     upsert = "upsert"
 
 
+class MessageFileEnvironment(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    cwd: Annotated[
+        LegacyAppPathString | None,
+        Field(
+            description="Working directory of the originating step, used to resolve relative links. Earlier messages may contain only workspace roots."
+        ),
+    ] = None
+    environment_id: Annotated[str, Field(alias="environmentId")]
+    workspace_roots: Annotated[
+        list[LegacyAppPathString],
+        Field(
+            alias="workspaceRoots",
+            description="Absolute workspace roots in the originating computer's native path format.",
+        ),
+    ]
+
+
 class MessagePhase(Enum):
     commentary = "commentary"
     partial_answer = "partial_answer"
@@ -10397,6 +10417,7 @@ class OtelRequirements(BaseModel):
     log_sse_deltas: bool | None = None
     log_user_prompt: bool | None = None
     metrics_exporter: OtelExporter | None = None
+    resource_attributes: dict[str, Any] | None = None
     span_attributes: dict[str, Any] | None = None
     tool_result: OtelToolResultLogConfig | None = None
     trace_exporter: OtelExporter | None = None
@@ -13556,6 +13577,13 @@ class AgentMessageThreadItem(BaseModel):
         ),
     ] = None
     delivery: AgentMessageDelivery | None = None
+    file_environment: Annotated[
+        MessageFileEnvironment | None,
+        Field(
+            alias="fileEnvironment",
+            description="File location captured with this message. Older history may lack this information.",
+        ),
+    ] = None
     id: str
     memory_citation: Annotated[MemoryCitation | None, Field(alias="memoryCitation")] = None
     moderation: AgentMessageModeration | None = None
