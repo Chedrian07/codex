@@ -1062,21 +1062,15 @@ impl Session {
         }
 
         let auth = auth_manager.auth_cached();
-        // Forked subagents keep their parent's activation with the copied history.
-        // Fresh children restore configured preferences before applying startup defaults.
-        let inherits_token_budget = matches!(&conversation_history, InitialHistory::Forked(_))
-            && config.token_budget_startup_config.is_some();
-        if !inherits_token_budget {
-            Arc::make_mut(&mut config)
-                .prepare_token_budget_for_startup()
-                .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-            // Resolve activation for this runtime, including when resuming saved history.
-            token_budget::apply_experimental_context(
-                Arc::make_mut(&mut config),
-                auth.as_ref(),
-                &model_info,
-            )?;
-            token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
+        let startup_config = Arc::make_mut(&mut config);
+        startup_config
+            .prepare_token_budget_for_startup()
+            .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
+        token_budget::apply_experimental_context(startup_config, auth.as_ref(), &model_info)?;
+        // Keep the starting model's defaults out of the configuration used to build later turns.
+        let turn_defaults = Arc::clone(&config);
+        if let Some(budget) = token_budget::model_defaults(&config, &model_info) {
+            token_budget::apply_model_defaults(Arc::make_mut(&mut config), budget);
         }
         let configured_config = Arc::clone(&config);
         let inherited =
@@ -1243,7 +1237,7 @@ impl Session {
             thread_name: None,
             disabled_plugin_ids,
             guardian_retention: config.guardian_retention_policy(),
-            original_config_do_not_use: Arc::clone(&config),
+            original_config_do_not_use: turn_defaults,
             metrics_service_name,
             app_server_client_name: None,
             app_server_client_version: None,
@@ -5068,6 +5062,7 @@ impl Session {
                 session_telemetry.clone(),
             ));
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
+            extension_data.insert_arc(Arc::clone(&turn_context.config));
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
@@ -5950,11 +5945,7 @@ impl Session {
         {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
-            if !turn_context
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|config| config.use_history_notes_extension)
+            if !turn_context.config.history_notes_enabled()
                 && let Some((text, source_tool_namespace)) = self
                     .services
                     .mcp_runtime
